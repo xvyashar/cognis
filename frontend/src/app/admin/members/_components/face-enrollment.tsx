@@ -2,24 +2,17 @@
 
 import { useRef, useState } from "react";
 
-import {
-  analyzeFace,
-  findDuplicate,
-  isFaceRuntimeReady,
-  loadFaceRuntime,
-} from "@/lib/face/enroll";
-import { canvasFromFile } from "@/lib/face/source";
-import type {
-  FaceAssetState,
-  FaceEmbedding,
-  FaceEnrollmentSuccess,
-} from "@/lib/face/types";
+import type { AssetProgress } from "@/lib/face/assets";
+import { findDuplicate } from "@/lib/face/duplicates";
+import { loadFaceRuntime, type FaceRuntime } from "@/lib/face/runtime";
+import { bitmapFromFile } from "@/lib/face/source";
+import type { FaceEmbedding, FaceEnrollmentSuccess } from "@/lib/face/types";
 
 import { FaceCamera } from "./face-camera";
 
 type LoadState =
   | { phase: "idle" }
-  | { phase: "loading"; assets: FaceAssetState[] }
+  | { phase: "loading"; progress: AssetProgress | null }
   | { phase: "ready" }
   | { phase: "error"; message: string };
 
@@ -48,14 +41,18 @@ export function FaceEnrollmentSection({
   const [load, setLoad] = useState<LoadState>({ phase: "idle" });
   const [attempt, setAttempt] = useState<Attempt>({ phase: "idle" });
   const [mode, setMode] = useState<Mode>("upload");
+  const [runtime, setRuntime] = useState<FaceRuntime | null>(null);
   const [replacing, setReplacing] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   async function startRuntime() {
-    setLoad({ phase: "loading", assets: [] });
+    setLoad({ phase: "loading", progress: null });
     try {
-      await loadFaceRuntime((assets) => setLoad({ phase: "loading", assets }));
+      const loaded = await loadFaceRuntime((progress) => {
+        if (progress) setLoad({ phase: "loading", progress });
+      });
+      setRuntime(loaded);
       setLoad({ phase: "ready" });
     } catch (error) {
       setLoad({
@@ -71,18 +68,25 @@ export function FaceEnrollmentSection({
   function expand() {
     setExpanded(true);
     setReplacing(value === null);
-    if (isFaceRuntimeReady()) {
+    if (runtime) {
       setLoad({ phase: "ready" });
       return;
     }
     if (load.phase === "idle") void startRuntime();
   }
 
-  async function analyse(canvas: HTMLCanvasElement, origin: Mode) {
+  async function analyse(frame: ImageBitmap, origin: Mode) {
+    const active = runtime;
+    if (!active) {
+      frame.close();
+      setAttempt({ phase: "failed", message: "The face models are not loaded yet." });
+      return;
+    }
+
     setAttempt({ phase: "working" });
     await nextPaint();
     try {
-      const result = await analyzeFace(canvas, origin);
+      const result = await active.analyze(frame, origin);
       if (!result.ok) {
         setAttempt({ phase: "failed", message: result.message });
         return;
@@ -113,8 +117,8 @@ export function FaceEnrollmentSection({
     setUploadError("");
 
     try {
-      const canvas = await canvasFromFile(file);
-      await analyse(canvas, "upload");
+      const frame = await bitmapFromFile(file);
+      await analyse(frame, "upload");
     } catch (error) {
       setUploadError(
         error instanceof Error ? error.message : "That image could not be read.",
@@ -157,7 +161,9 @@ export function FaceEnrollmentSection({
         )}
       </div>
 
-      {expanded && load.phase === "loading" && <AssetProgress assets={load.assets} />}
+      {expanded && load.phase === "loading" && (
+        <AssetProgress progress={load.progress} />
+      )}
 
       {expanded && load.phase === "error" && (
         <div className="flex flex-col gap-2">
@@ -266,7 +272,12 @@ export function FaceEnrollmentSection({
               </div>
 
               {mode === "camera" ? (
-                <FaceCamera onCaptured={(canvas) => void analyse(canvas, "camera")} />
+                runtime && (
+                  <FaceCamera
+                    runtime={runtime}
+                    onCaptured={(frame) => void analyse(frame, "camera")}
+                  />
+                )
               ) : (
                 <div className="flex flex-col gap-2">
                   <input
@@ -301,10 +312,12 @@ export function FaceEnrollmentSection({
   );
 }
 
-function AssetProgress({ assets }: { assets: FaceAssetState[] }) {
-  const loaded = assets.reduce((sum, asset) => sum + asset.loaded, 0);
-  const total = assets.reduce((sum, asset) => sum + asset.total, 0);
-  const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+function AssetProgress({ progress }: { progress: AssetProgress | null }) {
+  const total = progress?.total ?? 0;
+  const percent =
+    progress && total > 0
+      ? Math.min(100, Math.round((progress.loaded / total) * 100))
+      : 0;
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-line bg-surface px-3 py-3">
@@ -364,7 +377,7 @@ function EnrollmentResult({
             {duplicate ? "Face captured" : "Face ready"}
           </p>
           <p className="mt-0.5 text-xs text-muted">
-            Quality {result.metrics.quality}/100
+            Quality {result.embedding.quality}/100
           </p>
         </div>
       </div>

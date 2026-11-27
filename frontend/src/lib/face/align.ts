@@ -1,3 +1,4 @@
+import { createCanvas2d, type FaceCanvas } from "./canvas";
 import type { Point } from "./config";
 
 // Canvas setTransform order: a, b, c, d, e, f.
@@ -77,13 +78,8 @@ export function renderWarp(
   transform: Affine,
   size: number,
   readFrequently = false,
-): HTMLCanvasElement {
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-
-  const context = canvas.getContext("2d", { willReadFrequently: readFrequently });
-  if (!context) throw new Error("Canvas 2D is unavailable in this browser.");
+): FaceCanvas {
+  const { canvas, context } = createCanvas2d(size, size, { readFrequently });
 
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";

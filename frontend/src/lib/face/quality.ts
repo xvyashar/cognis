@@ -1,7 +1,15 @@
 import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 
+import { context2dOf, type FaceCanvas } from "./canvas";
 import type { Point } from "./config";
-import { FACE_QUALITY } from "./config";
+import { FACE_QUALITY, FACE_QUALITY_SCORE } from "./config";
+
+export type FaceBounds = {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+};
 
 export type FaceGeometry = {
   alignmentPoints: Point[];
@@ -20,6 +28,29 @@ const RIGHT_EYE_OUTER = 263;
 const NOSE_TIP = 4;
 const MOUTH_LEFT = 61;
 const MOUTH_RIGHT = 291;
+
+export function faceBounds(
+  frame: { width: number; height: number },
+  landmarks: NormalizedLandmark[],
+): FaceBounds {
+  const bounds: FaceBounds = {
+    minX: Number.POSITIVE_INFINITY,
+    minY: Number.POSITIVE_INFINITY,
+    maxX: Number.NEGATIVE_INFINITY,
+    maxY: Number.NEGATIVE_INFINITY,
+  };
+
+  for (const landmark of landmarks) {
+    const x = landmark.x * frame.width;
+    const y = landmark.y * frame.height;
+    if (x < bounds.minX) bounds.minX = x;
+    if (x > bounds.maxX) bounds.maxX = x;
+    if (y < bounds.minY) bounds.minY = y;
+    if (y > bounds.maxY) bounds.maxY = y;
+  }
+
+  return bounds;
+}
 
 export function faceGeometry(
   frame: { width: number; height: number },
@@ -42,20 +73,7 @@ export function faceGeometry(
     mouthA.x <= mouthB.x ? [mouthA, mouthB] : [mouthB, mouthA];
 
   const nose = point(NOSE_TIP);
-
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-
-  for (const landmark of landmarks) {
-    const x = landmark.x * frame.width;
-    const y = landmark.y * frame.height;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
+  const { minX, maxX, minY, maxY } = faceBounds(frame, landmarks);
 
   const interocular = distance(leftEye, rightEye);
   const eyeMidX = (leftEye.x + rightEye.x) / 2;
@@ -94,9 +112,8 @@ export function faceGeometryIssues(geometry: FaceGeometry) {
   return issues;
 }
 
-export function measureCrop(crop: HTMLCanvasElement) {
-  const context = crop.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("Canvas 2D is unavailable in this browser.");
+export function measureCrop(crop: FaceCanvas) {
+  const context = context2dOf(crop);
 
   const { width, height } = crop;
   const { data } = context.getImageData(0, 0, width, height);
@@ -143,7 +160,7 @@ export function measureCrop(crop: HTMLCanvasElement) {
   };
 }
 
-export function evaluateQuality(geometry: FaceGeometry, crop: HTMLCanvasElement) {
+export function evaluateQuality(geometry: FaceGeometry, crop: FaceCanvas) {
   const cropMetrics = measureCrop(crop);
   const issues: ("too_blurry" | "bad_lighting")[] = [];
 
@@ -156,25 +173,28 @@ export function evaluateQuality(geometry: FaceGeometry, crop: HTMLCanvasElement)
     issues.push("bad_lighting");
   }
 
+  const shape = FACE_QUALITY_SCORE;
   const sizeScore = clamp01(
-    (geometry.faceRatio - FACE_QUALITY.minFaceRatio) / 0.25,
+    (geometry.faceRatio - FACE_QUALITY.minFaceRatio) / shape.faceRatioRange,
   );
   const poseScore =
-    clamp01(1 - geometry.roll / 30) * clamp01(1 - geometry.yawRatio / 0.6);
+    clamp01(1 - geometry.roll / shape.rollDeg) *
+    clamp01(1 - geometry.yawRatio / shape.yawRatio);
   const lightScore =
-    clamp01(1 - Math.abs(cropMetrics.luma - 128) / 128) *
-    clamp01(1 - cropMetrics.clipped / 0.3);
-  const sharpnessScore = clamp01(cropMetrics.sharpness / 120);
+    clamp01(1 - Math.abs(cropMetrics.luma - shape.idealLuma) / shape.idealLuma) *
+    clamp01(1 - cropMetrics.clipped / shape.clippedRatio);
+  const sharpnessScore = clamp01(cropMetrics.sharpness / shape.sharpness);
 
+  const { weights } = shape;
   const score = Math.round(
     100 *
-      (0.3 * sharpnessScore +
-        0.25 * lightScore +
-        0.25 * poseScore +
-        0.2 * sizeScore),
+      (weights.sharpness * sharpnessScore +
+        weights.lighting * lightScore +
+        weights.pose * poseScore +
+        weights.size * sizeScore),
   );
 
-  return { issues, score, metrics: cropMetrics };
+  return { issues, score };
 }
 
 function clamp01(value: number) {

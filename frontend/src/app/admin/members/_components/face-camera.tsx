@@ -2,21 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { FACE_LIVE_INTERVAL_MS } from "@/lib/face/config";
-import {
-  detectLiveFace,
-  startLiveTracking,
-  stopLiveTracking,
-  type LiveFaceBox,
-} from "@/lib/face/enroll";
-import { canvasFromVideo } from "@/lib/face/source";
+import { FACE_LIVE_FRAME_WIDTH, FACE_LIVE_INTERVAL_MS } from "@/lib/face/config";
+import type { FaceRuntime, LiveFaceBox } from "@/lib/face/runtime";
+import { bitmapFromVideo } from "@/lib/face/source";
 
 type CameraState = "starting" | "ready" | "error";
 
 export function FaceCamera({
+  runtime,
   onCaptured,
 }: {
-  onCaptured: (canvas: HTMLCanvasElement) => void;
+  runtime: FaceRuntime;
+  onCaptured: (frame: ImageBitmap) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -79,44 +76,47 @@ export function FaceCamera({
     if (state !== "ready") return;
 
     let stopped = false;
+    let inFlight = false;
     let frame = 0;
     let lastRun = 0;
-    let timestamp = 0;
 
     const tick = (now: number) => {
       if (stopped) return;
       frame = requestAnimationFrame(tick);
-      if (now - lastRun < FACE_LIVE_INTERVAL_MS) return;
+      if (inFlight || now - lastRun < FACE_LIVE_INTERVAL_MS) return;
       lastRun = now;
 
       const video = videoRef.current;
       const overlay = overlayRef.current;
       if (!video || !overlay) return;
 
-      // MediaPipe needs strictly increasing timestamps for video frames.
-      timestamp = Math.max(timestamp + 1, Math.round(now));
-      drawFaceBox(overlay, video, detectLiveFace(video, timestamp));
+      inFlight = true;
+
+      void bitmapFromVideo(video, FACE_LIVE_FRAME_WIDTH)
+        .then((bitmap) => runtime.preview(bitmap))
+        .then((box) => {
+          if (!stopped) drawFaceBox(overlay, video, box);
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
     };
 
-    void startLiveTracking()
-      .catch(() => undefined)
-      .then(() => {
-        if (!stopped) frame = requestAnimationFrame(tick);
-      });
+    frame = requestAnimationFrame(tick);
 
     return () => {
       stopped = true;
       cancelAnimationFrame(frame);
-      void stopLiveTracking().catch(() => undefined);
     };
-  }, [state]);
+  }, [state, runtime]);
 
   async function capture() {
     const video = videoRef.current;
     if (!video || state !== "ready") return;
 
     try {
-      onCaptured(await canvasFromVideo(video));
+      onCaptured(await bitmapFromVideo(video));
     } catch (error) {
       setState("error");
       setMessage(error instanceof Error ? error.message : "Could not read the camera frame.");
@@ -181,15 +181,15 @@ function drawFaceBox(
   context.clearRect(0, 0, width, height);
   if (!box || !video.videoWidth || !video.videoHeight) return;
 
-  // The preview is object-cover, so map source pixels through the same
+  // The preview is object-cover, so map frame fractions through the same
   // uniform scale and centring offsets the browser picks.
   const scale = Math.max(width / video.videoWidth, height / video.videoHeight);
   const offsetX = (width - video.videoWidth * scale) / 2;
   const offsetY = (height - video.videoHeight * scale) / 2;
 
-  const x = offsetX + box.x * scale;
-  const y = offsetY + box.y * scale;
-  const side = box.size * scale;
+  const x = offsetX + box.x * video.videoWidth * scale;
+  const y = offsetY + box.y * video.videoHeight * scale;
+  const side = box.size * video.videoWidth * scale;
 
   // A white outline alone disappears on a bright frame; the halo keeps it
   // readable against skin, walls and windows alike.

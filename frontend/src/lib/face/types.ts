@@ -16,19 +16,10 @@ export type FaceIssueCode =
   | "bad_lighting"
   | "align_failed";
 
-export type FaceCaptureMetrics = {
-  quality: number;
-  sharpness: number;
-  luma: number;
-  roll: number;
-  interocular: number;
-};
-
 export type FaceEnrollmentSuccess = {
   ok: true;
   embedding: FaceEmbedding;
   previewUrl: string;
-  metrics: FaceCaptureMetrics;
 };
 
 export type FaceEnrollmentFailure = {
@@ -41,7 +32,6 @@ export type FaceEnrollmentResult = FaceEnrollmentSuccess | FaceEnrollmentFailure
 
 export type FaceAssetState = {
   id: string;
-  label: string;
   state: "pending" | "downloading" | "ready";
   loaded: number;
   total: number;

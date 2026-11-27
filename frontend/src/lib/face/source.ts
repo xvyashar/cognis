@@ -1,17 +1,27 @@
 import { FACE_MAX_SOURCE_EDGE, FACE_MAX_UPLOAD_BYTES } from "./config";
 
-export async function canvasFromVideo(video: HTMLVideoElement): Promise<HTMLCanvasElement> {
+/**
+ * Everything downstream works on `ImageBitmap`: it transfers between threads
+ * for free, never needs a DOM, and MediaPipe accepts it as an image source.
+ * The caller owns the bitmap (the runtime closes it).
+ */
+export async function bitmapFromVideo(
+  video: HTMLVideoElement,
+  maxEdge = FACE_MAX_SOURCE_EDGE,
+): Promise<ImageBitmap> {
   if (!video.videoWidth || !video.videoHeight) {
     throw new Error("The camera frame is not ready yet.");
   }
 
-  const { width, height } = fit(video.videoWidth, video.videoHeight);
-  const canvas = createCanvas(width, height);
-  context2d(canvas).drawImage(video, 0, 0, width, height);
-  return canvas;
+  const { width, height } = fit(video.videoWidth, video.videoHeight, maxEdge);
+  return createImageBitmap(video, {
+    resizeWidth: width,
+    resizeHeight: height,
+    resizeQuality: "high",
+  });
 }
 
-export async function canvasFromFile(file: File): Promise<HTMLCanvasElement> {
+export async function bitmapFromFile(file: File): Promise<ImageBitmap> {
   if (!file.type.startsWith("image/")) {
     throw new Error("Choose an image file (JPEG, PNG or WebP).");
   }
@@ -26,33 +36,22 @@ export async function canvasFromFile(file: File): Promise<HTMLCanvasElement> {
     throw new Error("That image could not be read. Try a JPEG or PNG file.");
   }
 
-  try {
-    const { width, height } = fit(bitmap.width, bitmap.height);
-    const canvas = createCanvas(width, height);
-    context2d(canvas).drawImage(bitmap, 0, 0, width, height);
-    return canvas;
-  } finally {
-    bitmap.close();
-  }
+  const { width, height } = fit(bitmap.width, bitmap.height);
+  if (width === bitmap.width && height === bitmap.height) return bitmap;
+
+  const resized = await createImageBitmap(bitmap, {
+    resizeWidth: width,
+    resizeHeight: height,
+    resizeQuality: "high",
+  });
+  bitmap.close();
+  return resized;
 }
 
-function fit(width: number, height: number) {
-  const scale = Math.min(1, FACE_MAX_SOURCE_EDGE / Math.max(width, height));
+function fit(width: number, height: number, maxEdge = FACE_MAX_SOURCE_EDGE) {
+  const scale = Math.min(1, maxEdge / Math.max(width, height));
   return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   };
-}
-
-function createCanvas(width: number, height: number) {
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  return canvas;
-}
-
-function context2d(canvas: HTMLCanvasElement) {
-  const context = canvas.getContext("2d");
-  if (!context) throw new Error("Canvas 2D is unavailable in this browser.");
-  return context;
 }

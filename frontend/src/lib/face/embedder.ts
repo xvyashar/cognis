@@ -1,5 +1,6 @@
 import type * as OrtWeb from "onnxruntime-web";
 
+import { context2dOf, type FaceCanvas } from "./canvas";
 import { FACE_CROP_SIZE, FACE_MODEL_DIMENSION } from "./config";
 
 export type FaceEmbedder = {
@@ -54,11 +55,9 @@ export async function createEmbedder(
 /** Median-face features: 112x112 RGB, NCHW, raw 0-255 values (no /255). */
 export async function embedFace(
   embedder: FaceEmbedder,
-  crop: HTMLCanvasElement,
+  crop: FaceCanvas,
 ): Promise<Float32Array> {
-  const context = crop.getContext("2d", { willReadFrequently: true });
-  if (!context) throw new Error("Canvas 2D is unavailable in this browser.");
-
+  const context = context2dOf(crop);
   const { data } = context.getImageData(0, 0, FACE_CROP_SIZE, FACE_CROP_SIZE);
   const plane = FACE_CROP_SIZE * FACE_CROP_SIZE;
   const input = new Float32Array(plane * 3);

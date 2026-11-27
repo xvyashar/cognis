@@ -34,7 +34,6 @@ export const FACE_FILES = {
 
 export type FaceAssetGroup = {
   id: string;
-  label: string;
   files: string[];
   keepBuffer: boolean;
 };
@@ -43,29 +42,37 @@ export type FaceAssetGroup = {
 export const FACE_ASSET_GROUPS: readonly FaceAssetGroup[] = [
   {
     id: "detection-runtime",
-    label: "Detection runtime",
     files: [FACE_FILES.mediapipeLoader, FACE_FILES.mediapipeWasm],
     keepBuffer: false,
   },
   {
     id: "detector-model",
-    label: "Face detector",
     files: [FACE_FILES.landmarkerModel],
     keepBuffer: true,
   },
   {
     id: "recognition-model",
-    label: "Recognition model",
     files: [FACE_FILES.recognizerModel],
     keepBuffer: true,
   },
   {
     id: "recognition-runtime",
-    label: "Recognition runtime",
     files: [FACE_FILES.ortWasm],
     keepBuffer: true,
   },
 ];
+
+// Score shape: how far a metric must travel from "just acceptable" to
+// "perfect", and how much each part weighs in the 0-100 quality number.
+export const FACE_QUALITY_SCORE = {
+  faceRatioRange: 0.25,
+  rollDeg: 30,
+  yawRatio: 0.6,
+  sharpness: 120,
+  idealLuma: 128,
+  clippedRatio: 0.3,
+  weights: { sharpness: 0.3, lighting: 0.25, pose: 0.25, size: 0.2 },
+} as const;
 
 export const FACE_QUALITY = {
   minInterocularPx: 40,
