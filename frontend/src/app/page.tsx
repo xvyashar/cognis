@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { Logo } from "@/components/logo";
+
 const steps = [
   {
     step: "01",
@@ -47,7 +49,7 @@ export default function Home() {
   return (
     <div className="flex flex-1 flex-col">
       <header className="flex w-full items-center justify-between border-b border-line px-6 py-6 sm:px-10">
-        <span className="text-sm font-semibold tracking-tight">cognis</span>
+        <Logo />
         <Link
           href="/check-in"
           className="text-sm text-muted transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"

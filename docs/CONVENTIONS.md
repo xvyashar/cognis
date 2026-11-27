@@ -78,6 +78,7 @@ The owner's preferred style: dark, minimalistic, black and white. The app is for
 - Generous whitespace and simple typography (existing Geist fonts). Keep screens calm and sparse; one clear primary action per view.
 - Admin tables and forms stay in the same palette: dense but quiet, no colored headers or zebra striping.
 - Camera/check-in screens should emphasize the camera feed and the result state, with minimal chrome around them.
+- Brand: render the mark with `Logo` / `LogoMark` from `src/components/logo.tsx` (it inherits `currentColor`); never add a colored or bitmap logo. `src/app/icon.svg` is the favicon and repeats the same mark, so change both together.
 
 ## Working rules
 

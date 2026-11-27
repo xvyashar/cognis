@@ -3,6 +3,7 @@
 import Link from "next/link";
 
 import { FaceCamera } from "@/components/face-camera";
+import { Logo } from "@/components/logo";
 import { previewFace } from "@/lib/face/live-preview";
 
 export default function CheckInPage() {
@@ -13,7 +14,7 @@ export default function CheckInPage() {
           href="/"
           className="text-sm font-semibold tracking-tight focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
         >
-          cognis
+          <Logo />
         </Link>
         <span className="text-xs uppercase tracking-[0.18em] text-muted">
           Check-in
