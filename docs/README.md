@@ -8,7 +8,7 @@ Agent-facing knowledge base for this repository. Read `MEMORY.md` first when res
 | `CONVENTIONS.md` | Stack, commands, code conventions, repo gotchas |
 | `MEMORY.md` | Current state, decisions log, open questions, next steps |
 
-Last updated: 2026-11-20 (backend scaffold; admin pages are mock-data UIs; Members dialog has client-side face enrollment with MediaPipe + SFace).
+Last updated: 2026-11-27 (backend scaffold; admin pages are mock-data UIs; Members dialog has client-side face enrollment with MediaPipe + SFace; `/check-in` shows the live camera with the face square).
 
 ## Quick reference
 

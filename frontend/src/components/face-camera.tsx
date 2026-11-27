@@ -3,17 +3,23 @@
 import { useEffect, useRef, useState } from "react";
 
 import { FACE_LIVE_FRAME_WIDTH, FACE_LIVE_INTERVAL_MS } from "@/lib/face/config";
-import type { FaceRuntime, LiveFaceBox } from "@/lib/face/runtime";
+import type { LiveFaceBox } from "@/lib/face/live";
 import { bitmapFromVideo } from "@/lib/face/source";
 
 type CameraState = "starting" | "ready" | "error";
 
 export function FaceCamera({
-  runtime,
+  preview,
   onCaptured,
+  frameClassName = "aspect-square",
+  captureLabel = "Take photo",
+  className = "",
 }: {
-  runtime: FaceRuntime;
-  onCaptured: (frame: ImageBitmap) => void;
+  preview: (frame: ImageBitmap) => Promise<LiveFaceBox | null>;
+  onCaptured?: (frame: ImageBitmap) => void;
+  frameClassName?: string;
+  captureLabel?: string;
+  className?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -27,12 +33,12 @@ export function FaceCamera({
     async function start() {
       if (!window.isSecureContext) {
         setState("error");
-        setMessage("Camera access needs HTTPS or localhost. Upload a photo instead.");
+        setMessage("Camera access needs HTTPS or localhost.");
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
         setState("error");
-        setMessage("This browser does not offer camera access. Upload a photo instead.");
+        setMessage("This browser does not offer camera access.");
         return;
       }
 
@@ -93,7 +99,7 @@ export function FaceCamera({
       inFlight = true;
 
       void bitmapFromVideo(video, FACE_LIVE_FRAME_WIDTH)
-        .then((bitmap) => runtime.preview(bitmap))
+        .then((bitmap) => preview(bitmap))
         .then((box) => {
           if (!stopped) drawFaceBox(overlay, video, box);
         })
@@ -109,11 +115,11 @@ export function FaceCamera({
       stopped = true;
       cancelAnimationFrame(frame);
     };
-  }, [state, runtime]);
+  }, [state, preview]);
 
   async function capture() {
     const video = videoRef.current;
-    if (!video || state !== "ready") return;
+    if (!video || state !== "ready" || !onCaptured) return;
 
     try {
       onCaptured(await bitmapFromVideo(video));
@@ -124,8 +130,10 @@ export function FaceCamera({
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="relative aspect-square overflow-hidden rounded-lg border border-line bg-black">
+    <div className={`flex flex-col gap-3 ${className}`}>
+      <div
+        className={`relative overflow-hidden rounded-lg border border-line bg-black ${frameClassName}`}
+      >
         <video
           ref={videoRef}
           muted
@@ -148,14 +156,16 @@ export function FaceCamera({
           </p>
         )}
       </div>
-      <button
-        type="button"
-        onClick={capture}
-        disabled={state !== "ready"}
-        className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        Take photo
-      </button>
+      {onCaptured && (
+        <button
+          type="button"
+          onClick={capture}
+          disabled={state !== "ready"}
+          className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          {captureLabel}
+        </button>
+      )}
     </div>
   );
 }
@@ -205,15 +215,15 @@ function drawFaceBox(
 function cameraErrorMessage(error: unknown) {
   if (error instanceof DOMException) {
     if (error.name === "NotAllowedError") {
-      return "Camera permission was blocked. Allow access in the browser or upload a photo.";
+      return "Camera permission was blocked. Allow access in the browser.";
     }
     if (error.name === "NotFoundError") {
-      return "No camera was found on this device. Upload a photo instead.";
+      return "No camera was found on this device.";
     }
     if (error.name === "NotReadableError") {
-      return "Another app is using the camera. Close it or upload a photo.";
+      return "Another app is using the camera. Close it.";
     }
   }
 
-  return "The camera could not be started. Upload a photo instead.";
+  return "The camera could not be started.";
 }

@@ -8,7 +8,7 @@ import { loadFaceRuntime, type FaceRuntime } from "@/lib/face/runtime";
 import { bitmapFromFile } from "@/lib/face/source";
 import type { FaceEmbedding, FaceEnrollmentSuccess } from "@/lib/face/types";
 
-import { FaceCamera } from "./face-camera";
+import { FaceCamera } from "@/components/face-camera";
 
 type LoadState =
   | { phase: "idle" }
@@ -274,7 +274,7 @@ export function FaceEnrollmentSection({
               {mode === "camera" ? (
                 runtime && (
                   <FaceCamera
-                    runtime={runtime}
+                    preview={runtime.preview}
                     onCaptured={(frame) => void analyse(frame, "camera")}
                   />
                 )

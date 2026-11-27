@@ -46,8 +46,14 @@ const specs = [
 export default function Home() {
   return (
     <div className="flex flex-1 flex-col">
-      <header className="flex w-full items-center border-b border-line px-6 py-6 sm:px-10">
+      <header className="flex w-full items-center justify-between border-b border-line px-6 py-6 sm:px-10">
         <span className="text-sm font-semibold tracking-tight">cognis</span>
+        <Link
+          href="/check-in"
+          className="text-sm text-muted transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        >
+          Check in
+        </Link>
       </header>
 
       <main className="flex w-full flex-1 flex-col">
