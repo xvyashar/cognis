@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { Logo } from "@/components/logo";
-import { AdminNav } from "./_components/admin-nav";
+import { AdminSidebar } from "./_components/admin-sidebar";
 
 export const metadata: Metadata = {
   title: "Admin — cognis",
@@ -9,13 +8,7 @@ export const metadata: Metadata = {
 export default function AdminLayout({ children }: LayoutProps<"/admin">) {
   return (
     <div className="flex min-h-screen flex-col text-foreground md:flex-row">
-      <aside className="flex shrink-0 flex-col gap-4 border-b border-line px-3 py-4 md:w-60 md:gap-8 md:border-r md:border-b-0 md:py-6">
-        <div className="px-2">
-          <Logo />
-          <p className="mt-1 text-xs text-muted">Admin</p>
-        </div>
-        <AdminNav />
-      </aside>
+      <AdminSidebar />
       <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-10">
         {children}
       </main>
