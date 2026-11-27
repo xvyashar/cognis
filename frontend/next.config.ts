@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Docker image (see Dockerfile) ships .next/standalone with a server.js entry.
+  output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
   // Next rejects bare "*" / "**" patterns, so match any IPv4 host and any

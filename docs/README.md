@@ -30,4 +30,4 @@ npm run lint
 npm run build
 ```
 
-No database, migrations, Docker setup, or CI exist yet.
+No database, migrations or CI exist yet. Both apps are packaged with Docker Compose (`docker-compose.yml`); see the root README for commands.

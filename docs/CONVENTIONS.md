@@ -91,4 +91,4 @@ The owner's preferred style: dark, minimalistic, black and white. The app is for
 ## Environment
 
 - Windows, PowerShell 5.1. Use `cmd1; if ($?) { cmd2 }` instead of `&&`.
-- Git repo at `D:\Dev\Personal\cognis`. No Docker/Postgres setup yet.
+- Git repo at `D:\Dev\Personal\cognis`. Docker Compose packaging exists (`docker-compose.yml`, one Dockerfile per app); no Postgres setup yet.
