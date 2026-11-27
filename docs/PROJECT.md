@@ -2,7 +2,7 @@
 
 Cognis is a simple face-recognition based attendance system. Members enroll a face once; at an event they stand in front of a camera, the app recognizes them and records attendance. Admins manage members, events and attendance reports.
 
-Status: backend scaffold only; the frontend admin shell has mock-data Members and Events pages. This document is the intended design, not a description of implemented features.
+Status: backend scaffold only; the frontend admin shell has mock-data Members, Events, Attendance and Devices pages. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
 
 ## Product requirements
 
@@ -56,7 +56,7 @@ Backend must stay model-agnostic but must validate the embedding dimension/model
 | Backend | NestJS 12, ESM, Vitest | Already scaffolded |
 | Primary DB | PostgreSQL | Planned |
 | Vector search | pgvector extension | Suggested; stores embeddings in the primary DB |
-| Face/embedding | Browser-side library, TBD | Open decision, see `MEMORY.md` |
+| Face/embedding | MediaPipe Face Landmarker + SFace int8 via ONNX Runtime Web | 128-d, Apache-2.0 weights; see *Face pipeline* below |
 | API contract | REST + OpenAPI | `@nestjs/swagger` is first-party |
 
 Nest first-party packages should be checked before adding third-party libraries (see `backend/AGENTS.md`): `@nestjs/typeorm` or `@nestjs/drizzle` for Postgres, `@nestjs/config`, `@nestjs/swagger`, `@nestjs/throttler`, `@nestjs/terminus`.
@@ -79,11 +79,11 @@ members (
   updated_at   timestamptz not null default now()
 );
 
-face_embeddings (
+  face_embeddings (
   id           uuid primary key,
   member_id    uuid not null references members(id) on delete cascade,
-  embedding    vector(512) not null,  -- dimension depends on model
-  model        text not null,         -- e.g. "arcface-r100", "face-api-128"
+  embedding    vector(128) not null,  -- SFace; model changes need a new column/table
+  model        text not null,         -- e.g. "sface-2021dec-int8"
   quality      real,                  -- optional capture score
   created_at   timestamptz not null default now()
 );
@@ -145,13 +145,36 @@ GET    /health                      readiness/liveness
 
 `POST /attendance/identify` should not leak member lists on failure: return `matched: false` with a generic reason. The optional two-step flow (identify, then confirm) makes manual correction possible; the single-step flow is simpler for the user page.
 
+## Face pipeline (implemented, client-side)
+
+Enrollment runs entirely in the browser from the Members dialog:
+
+```
+camera frame / uploaded image
+  -> ≤1280px canvas (never mirrored)
+  -> MediaPipe Face Landmarker (IMAGE mode, numFaces: 2)
+       0 faces -> reject, >1 face -> reject
+  -> quality gates: face size, roll/yaw, exposure, sharpness
+  -> 5-point similarity transform -> 112x112 aligned crop
+  -> SFace int8 ONNX via ONNX Runtime Web -> 128-d L2-normalised vector
+```
+
+- Model: `face_recognition_sface_2021dec_int8.onnx` (9.9 MB, Apache-2.0, OpenCV Zoo), id `sface-2021dec-int8`, dimension 128.
+- Detector: MediaPipe `face_landmarker.task` (3.8 MB) plus its WASM runtime; ONNX Runtime Web supplies the recognition runtime.
+- Preprocessing must match OpenCV `FaceRecognizerSF`: 112x112 RGB, NCHW, **raw 0-255 values** (no /255, no mean/std). Alignment targets are the ArcFace canonical five points.
+- Duplicate warning at cosine ≥ 0.45 against the embeddings held in the session. Check-in matching will use a lower, separately tuned threshold.
+- Live camera preview draws a square around the detected face. The enrollment landmarker is switched to `VIDEO` mode (landmark tracking between frames) for the preview and back to `IMAGE` for capture analysis; the graph rebuilds on each switch, so it happens once per transition, not per frame. Frames are drawn into a 320px GPU-backed canvas at most every 33 ms (`detectLiveFace`) and the overlay canvas is CSS-mirrored and mapped through the same `object-cover` scale as the video. The square disappears unless exactly one face is present.
+- Measured on the dev machine: 30 preview updates/s with the page holding ~30 fps, versus 6.7 updates/s in IMAGE mode. Feeding the 1280x720 video element straight to the graph measured 33 ms/frame; the 320px copy measured 21 ms, and a `willReadFrequently` canvas was the slowest of all (81 ms).
+- Assets are staged by `frontend/scripts/sync-face-assets.mjs` (predev/prebuild) and served `immutable`; ~43 MB first run, cached afterwards, with an explicit download-progress panel in the dialog.
+- Embeddings and preview crops stay in React state for the session only; nothing is persisted or logged until the backend endpoint exists.
+
 ## Key risks and constraints
 
 - **Biometrics are sensitive data.** Embeddings are personal data. Keep them server-side, never expose vectors in API responses or logs, require consent for enrollment, and allow deletion of a member's embeddings. Admin endpoints need auth before this goes anywhere real.
 - **Matching quality.** A fixed threshold will produce false accepts/negatives. Plan to tune it against enrolled data and to surface confidence. Consider rejecting low-quality captures at the frontend.
 - **Multiple faces in frame.** Define behavior: use the largest face, or reject until exactly one face is present.
 - **Liveness / spoofing** (photo of a photo) is out of scope for v1; record it as known debt.
-- **Browser embedding cost.** Model download size and inference speed matter on low-end phones; prefer a small model and load it lazily.
+- **Browser embedding cost.** First run downloads ~43 MB (two WASM runtimes plus two models); it must stay lazy, cached and visible to the admin. Inference itself is ~50-100 ms per capture.
 - **Event scoping.** Attendance must belong to an event. Decide how the user page knows which event is active (admin-selected active event, QR code, or URL path).
 
 ## Out of scope for v1

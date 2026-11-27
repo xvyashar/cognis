@@ -8,9 +8,11 @@ import {
 } from "react";
 
 import { createId } from "@/lib/id";
+import type { FaceEmbedding } from "@/lib/face/types";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, XIcon } from "../_components/icons";
 import { RowActions } from "../_components/row-actions";
+import { FaceEnrollmentSection } from "./_components/face-enrollment";
 import { mockMembers, type Member } from "../_data/members";
 
 const fieldClass =
@@ -25,6 +27,11 @@ export default function MembersPage() {
   const [formError, setFormError] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Member | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [pendingFace, setPendingFace] = useState<FaceEmbedding | null>(null);
+  const [faceEnrollments, setFaceEnrollments] = useState<
+    Record<string, FaceEmbedding>
+  >({});
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   const filtered = useMemo(() => {
@@ -38,8 +45,23 @@ export default function MembersPage() {
     );
   }, [members, query]);
 
+  const otherFaces = useMemo(
+    () =>
+      members.flatMap((member) => {
+        const embedding = faceEnrollments[member.id];
+        if (!embedding || member.id === editingId) return [];
+        return [{ memberName: member.fullName, embedding }];
+      }),
+    [members, faceEnrollments, editingId],
+  );
+
   function removeMember(id: string) {
     setMembers((current) => current.filter((member) => member.id !== id));
+    setFaceEnrollments((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
   }
 
   function toggleMember(id: string) {
@@ -53,6 +75,7 @@ export default function MembersPage() {
   function openAddDialog() {
     setEditingId(null);
     setForm(emptyForm);
+    setPendingFace(null);
     setFormError("");
     showDialog();
   }
@@ -64,11 +87,13 @@ export default function MembersPage() {
       identifier: member.identifier,
       email: member.email,
     });
+    setPendingFace(faceEnrollments[member.id] ?? null);
     setFormError("");
     showDialog();
   }
 
   function showDialog() {
+    setDialogOpen(true);
     dialogRef.current?.showModal();
     dialogRef.current
       ?.querySelector<HTMLInputElement>('input[name="fullName"]')
@@ -108,6 +133,7 @@ export default function MembersPage() {
     }
 
     const email = form.email.trim();
+    const id = editingId ?? createId();
 
     if (editingId) {
       setMembers((current) =>
@@ -120,7 +146,7 @@ export default function MembersPage() {
     } else {
       setMembers((current) => [
         {
-          id: createId(),
+          id,
           fullName,
           identifier,
           email,
@@ -129,6 +155,13 @@ export default function MembersPage() {
         ...current,
       ]);
     }
+
+    setFaceEnrollments((current) => {
+      const next = { ...current };
+      if (pendingFace) next[id] = pendingFace;
+      else delete next[id];
+      return next;
+    });
 
     setQuery("");
     dialogRef.current?.close();
@@ -267,12 +300,14 @@ export default function MembersPage() {
           setForm(emptyForm);
           setFormError("");
           setEditingId(null);
+          setPendingFace(null);
+          setDialogOpen(false);
         }}
         onClick={(event) => {
           if (event.target === dialogRef.current) dialogRef.current?.close();
         }}
         aria-labelledby="member-dialog-title"
-        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-line bg-surface p-0 text-foreground backdrop:bg-black/70"
+        className="m-auto max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-lg border border-line bg-surface p-0 text-foreground backdrop:bg-black/70"
       >
         <form onSubmit={submitMember}>
           <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
@@ -281,7 +316,7 @@ export default function MembersPage() {
                 {editingId ? "Edit member" : "Add member"}
               </h2>
               <p className="mt-1 text-xs text-muted">
-                A face can be enrolled after saving.
+                Optionally enroll a face for check-in.
               </p>
             </div>
             <button
@@ -332,6 +367,14 @@ export default function MembersPage() {
                 className={fieldClass}
               />
             </label>
+
+            <FaceEnrollmentSection
+              key={dialogOpen ? "open" : "closed"}
+              value={pendingFace}
+              others={otherFaces}
+              onChange={setPendingFace}
+            />
+
             {formError && <p className="text-xs text-danger">{formError}</p>}
           </div>
 

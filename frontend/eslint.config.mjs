@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vendored model runtimes staged by scripts/sync-face-assets.mjs.
+    "public/**",
   ]),
 ]);
 

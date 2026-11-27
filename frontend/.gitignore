@@ -36,6 +36,11 @@ yarn-error.log*
 # vercel
 .vercel
 
+# face model assets (fetched by scripts/sync-face-assets.mjs)
+/public/models
+/public/ort
+/public/mediapipe
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
