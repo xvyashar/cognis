@@ -2,11 +2,17 @@
 
 import { useState } from "react";
 import { Logo, LogoMark } from "@/components/logo";
+import { clearSession } from "@/lib/auth/session";
 import { AdminNav } from "./admin-nav";
 import { SidebarCollapseIcon, SidebarExpandIcon } from "./icons";
 
 export function AdminSidebar() {
   const [collapsed, setCollapsed] = useState(false);
+
+  function signOut() {
+    clearSession("admin");
+    window.location.replace("/login");
+  }
 
   return (
     <aside
@@ -28,20 +34,22 @@ export function AdminSidebar() {
           }`}
         />
       </div>
-      <AdminNav collapsed={collapsed} />
-      <button
-        type="button"
-        onClick={() => setCollapsed((value) => !value)}
-        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        className="hidden items-center justify-center self-end rounded-md p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground md:mt-auto md:flex"
-      >
-        {collapsed ? (
-          <SidebarExpandIcon className="h-5 w-5" />
-        ) : (
-          <SidebarCollapseIcon className="h-5 w-5" />
-        )}
-      </button>
+      <AdminNav collapsed={collapsed} onSignOut={signOut} />
+      <div className="hidden md:mt-auto md:flex md:justify-end">
+        <button
+          type="button"
+          onClick={() => setCollapsed((value) => !value)}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className="inline-flex items-center justify-center rounded-md p-1.5 text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+        >
+          {collapsed ? (
+            <SidebarExpandIcon className="h-5 w-5" />
+          ) : (
+            <SidebarCollapseIcon className="h-5 w-5" />
+          )}
+        </button>
+      </div>
     </aside>
   );
 }

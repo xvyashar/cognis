@@ -1,0 +1,26 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { TypeOrmModule, type TypeOrmModuleOptions } from '@nestjs/typeorm';
+import { InitialAuth1795737600000 } from './migrations/1795737600000-initial-auth.js';
+
+@Module({
+  imports: [
+    TypeOrmModule.forRootAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService): TypeOrmModuleOptions => ({
+        type: 'postgres',
+        url: config.getOrThrow<string>('DATABASE_URL'),
+        ssl:
+          config.getOrThrow<string>('DATABASE_SSL') === 'true'
+            ? { rejectUnauthorized: false }
+            : false,
+        autoLoadEntities: true,
+        synchronize: false,
+        migrationsRun: true,
+        migrations: [InitialAuth1795737600000],
+      }),
+    }),
+  ],
+})
+export class DatabaseModule {}

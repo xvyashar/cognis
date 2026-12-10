@@ -177,6 +177,25 @@ export function PlusIcon({ className = "h-4 w-4" }: IconProps) {
   );
 }
 
+export function AccountIcon(props: IconProps) {
+  return (
+    <IconBase {...props}>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />
+    </IconBase>
+  );
+}
+
+export function SignOutIcon({ className = "h-4 w-4" }: IconProps) {
+  return (
+    <IconBase className={className}>
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+      <path d="m16 17 5-5-5-5" />
+      <path d="M21 12H9" />
+    </IconBase>
+  );
+}
+
 export function XIcon({ className = "h-4 w-4" }: IconProps) {
   return (
     <IconBase className={className}>

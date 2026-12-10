@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -8,20 +9,19 @@ import {
   type FormEvent,
 } from "react";
 
-import { createId } from "@/lib/id";
+import { apiRequest } from "@/lib/api";
+import { readSession } from "@/lib/auth/session";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, RotateIcon, XIcon } from "../_components/icons";
 import { RowActions } from "../_components/row-actions";
-import { mockDevices, type Device } from "../_data/devices";
-import { formatDateTime } from "../_lib/datetime";
 import {
-  createAccessToken,
+  formatTimestamp,
   formatValidity,
   isTokenExpired,
-  maskAccessToken,
-  nowValue,
-  tokenExpiresAt,
+  nowMs,
   validityLimits,
+  type Device,
+  type IssuedDeviceToken,
 } from "../_lib/devices";
 
 const fieldClass =
@@ -30,6 +30,8 @@ const fieldClass =
 const emptyForm = { name: "", description: "", validityDays: "30" };
 
 const clockIntervalMs = 60_000;
+
+type IssuedToken = { name: string; token: string };
 
 function subscribeToClock(onChange: () => void) {
   const id = setInterval(onChange, clockIntervalMs);
@@ -40,15 +42,55 @@ function getServerNow() {
   return null;
 }
 
+function adminToken() {
+  return readSession("admin")?.accessToken ?? null;
+}
+
+function messageOf(cause: unknown, fallback: string) {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
 export default function DevicesPage() {
-  const [devices, setDevices] = useState(mockDevices);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState("");
-  const now = useSyncExternalStore(subscribeToClock, nowValue, getServerNow);
+  const [submitting, setSubmitting] = useState(false);
+  const [issuedToken, setIssuedToken] = useState<IssuedToken | null>(null);
+  const now = useSyncExternalStore(subscribeToClock, nowMs, getServerNow);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Device | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const token = adminToken();
+    if (!token) return;
+
+    let active = true;
+
+    apiRequest<Device[]>("/devices", { token })
+      .then((list) => {
+        if (!active) return;
+        setDevices(list);
+        setLoadError("");
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setLoadError(messageOf(cause, "Could not load devices."));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -61,22 +103,41 @@ export default function DevicesPage() {
     );
   }, [devices, query]);
 
-  function removeDevice(id: string) {
-    setDevices((current) => current.filter((device) => device.id !== id));
+  async function removeDevice(id: string) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      await apiRequest<void>(`/devices/${id}`, { method: "DELETE", token });
+      setDevices((current) => current.filter((device) => device.id !== id));
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not delete the device."));
+    }
   }
 
-  function issueToken(id: string) {
-    setDevices((current) =>
-      current.map((device) =>
-        device.id === id
-          ? {
-              ...device,
-              accessToken: createAccessToken(),
-              tokenIssuedAt: nowValue(),
-            }
-          : device,
-      ),
-    );
+  async function issueToken(device: Device) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      const issued = await apiRequest<IssuedDeviceToken>(
+        `/devices/${device.id}/token`,
+        { method: "POST", token },
+      );
+
+      setDevices((current) =>
+        current.map((entry) =>
+          entry.id === issued.device.id ? issued.device : entry,
+        ),
+      );
+      setIssuedToken({ name: issued.device.name, token: issued.accessToken });
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not issue a new token."));
+    }
   }
 
   function openAddDialog() {
@@ -113,23 +174,16 @@ export default function DevicesPage() {
     setFormError("");
   }
 
-  function submitDevice(event: FormEvent<HTMLFormElement>) {
+  async function submitDevice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
+
+    const token = adminToken();
+    if (!token) return;
 
     const name = form.name.trim();
     if (!name) {
       setFormError("Enter the device's name.");
-      return;
-    }
-
-    const duplicateName = devices.some(
-      (device) =>
-        device.id !== editingId &&
-        device.name.toLowerCase() === name.toLowerCase(),
-    );
-
-    if (duplicateName) {
-      setFormError(`Another device is already named ${name}.`);
       return;
     }
 
@@ -151,26 +205,40 @@ export default function DevicesPage() {
       tokenValidityDays: validityDays,
     };
 
-    if (editingId) {
-      setDevices((current) =>
-        current.map((device) =>
-          device.id === editingId ? { ...device, ...values } : device,
-        ),
-      );
-    } else {
-      setDevices((current) => [
-        {
-          id: createId(),
-          ...values,
-          accessToken: createAccessToken(),
-          tokenIssuedAt: nowValue(),
-        },
-        ...current,
-      ]);
-    }
+    setSubmitting(true);
+    setFormError("");
 
-    setQuery("");
-    dialogRef.current?.close();
+    try {
+      if (editingId) {
+        const updated = await apiRequest<Device>(`/devices/${editingId}`, {
+          method: "PATCH",
+          token,
+          body: values,
+        });
+
+        setDevices((current) =>
+          current.map((device) =>
+            device.id === updated.id ? updated : device,
+          ),
+        );
+      } else {
+        const issued = await apiRequest<IssuedDeviceToken>("/devices", {
+          method: "POST",
+          token,
+          body: values,
+        });
+
+        setDevices((current) => [issued.device, ...current]);
+        setIssuedToken({ name: issued.device.name, token: issued.accessToken });
+      }
+
+      setQuery("");
+      dialogRef.current?.close();
+    } catch (cause) {
+      setFormError(messageOf(cause, "Could not save the device."));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -209,7 +277,27 @@ export default function DevicesPage() {
         </p>
       </div>
 
-      {devices.length === 0 ? (
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+          <p className="text-xs text-danger">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setReloadKey((key) => key + 1);
+            }}
+            className="rounded-md border border-line px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {actionError && <p className="text-xs text-danger">{actionError}</p>}
+
+      {loading ? (
+        <p className="py-12 text-center text-sm text-muted">Loading devices…</p>
+      ) : devices.length === 0 ? (
         <p className="py-12 text-center text-sm text-muted">
           No devices yet. Add your first device to get started.
         </p>
@@ -253,7 +341,7 @@ export default function DevicesPage() {
                         <TokenAction
                           device={device}
                           now={now}
-                          onIssue={() => issueToken(device.id)}
+                          onIssue={() => void issueToken(device)}
                         />
                         <RowActions
                           label={device.name}
@@ -297,7 +385,7 @@ export default function DevicesPage() {
                   <TokenAction
                     device={device}
                     now={now}
-                    onIssue={() => issueToken(device.id)}
+                    onIssue={() => void issueToken(device)}
                   />
                 </div>
               </li>
@@ -399,9 +487,14 @@ export default function DevicesPage() {
             </button>
             <button
               type="submit"
-              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              disabled={submitting}
+              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-60"
             >
-              {editingId ? "Save changes" : "Add device"}
+              {submitting
+                ? "Saving…"
+                : editingId
+                  ? "Save changes"
+                  : "Add device"}
             </button>
           </div>
         </form>
@@ -414,9 +507,14 @@ export default function DevicesPage() {
         confirmLabel="Delete device"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete) removeDevice(pendingDelete.id);
+          if (pendingDelete) void removeDevice(pendingDelete.id);
           setPendingDelete(null);
         }}
+      />
+
+      <IssuedTokenDialog
+        issued={issuedToken}
+        onClose={() => setIssuedToken(null)}
       />
     </div>
   );
@@ -427,14 +525,14 @@ function TokenCell({
   now,
 }: {
   device: Device;
-  now: string | null;
+  now: number | null;
 }) {
   const expired = isTokenExpired(device, now);
-  const expiresAt = formatDateTime(tokenExpiresAt(device));
+  const expiresAt = formatTimestamp(device.tokenExpiresAt);
 
   return (
     <div className="flex flex-col gap-0.5">
-      <code className="font-mono text-xs">{maskAccessToken(device.accessToken)}</code>
+      <code className="font-mono text-xs">{device.tokenPreview}</code>
       <span className={`text-xs ${expired ? "text-danger" : "text-muted"}`}>
         {expired ? "Expired" : "Expires"} {expiresAt}
       </span>
@@ -448,7 +546,7 @@ function TokenAction({
   onIssue,
 }: {
   device: Device;
-  now: string | null;
+  now: number | null;
   onIssue: () => void;
 }) {
   const expired = isTokenExpired(device, now);
@@ -469,5 +567,81 @@ function TokenAction({
       <RotateIcon className="h-3.5 w-3.5" />
       {label}
     </button>
+  );
+}
+
+function IssuedTokenDialog({
+  issued,
+  onClose,
+}: {
+  issued: IssuedToken | null;
+  onClose: () => void;
+}) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (issued && !dialog.open) {
+      setCopied(false);
+      dialog.showModal();
+    }
+    if (!issued && dialog.open) dialog.close();
+  }, [issued]);
+
+  async function copyToken() {
+    if (!issued) return;
+
+    try {
+      await navigator.clipboard.writeText(issued.token);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) onClose();
+      }}
+      aria-labelledby="issued-token-title"
+      className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-line bg-surface p-0 text-foreground backdrop:bg-black/70"
+    >
+      <div className="flex flex-col gap-3 px-5 py-4">
+        <h2 id="issued-token-title" className="text-sm font-semibold">
+          Access token for {issued?.name ?? "device"}
+        </h2>
+        <p className="text-xs text-muted">
+          Copy it now and enter it on the device. It is not shown again.
+        </p>
+        <code className="break-all rounded-md border border-line bg-background px-3 py-2 font-mono text-xs">
+          {issued?.token}
+        </code>
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => void copyToken()}
+            className="rounded-md border border-line px-3 py-1.5 text-sm text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+          >
+            {copied ? "Copied" : "Copy token"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </dialog>
   );
 }

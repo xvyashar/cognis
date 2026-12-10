@@ -2,7 +2,7 @@
 
 Cognis is a simple face-recognition based attendance system. Members enroll a face once; at an event they stand in front of a camera, the app recognizes them and records attendance. Admins manage members, events and attendance reports.
 
-Status: backend scaffold only; the frontend admin shell has mock-data Members, Events, Attendance and Devices pages. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
+Status: auth backend implemented (Postgres, migrations, admin/device JWT login, device CRUD); the frontend admin shell has mock-data Members, Events and Attendance pages, and its Devices page is wired to the API. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
 
 ## Product requirements
 
@@ -48,13 +48,29 @@ PostgreSQL + pgvector
 
 Backend must stay model-agnostic but must validate the embedding dimension/model it accepts. The frontend and backend must agree on one embedding model and version.
 
+## Authentication and authorization (implemented)
+
+Two kinds of principals, both authorised with JWTs signed by the backend:
+
+| Principal | How it signs in | Role | Reach |
+| --- | --- | --- | --- |
+| Admin | `POST /auth/admin/login` with the credentials from `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` | Admin console APIs |
+| Device | `POST /auth/device/login` with the generated device access token | `device` | Check-in APIs |
+
+- There is exactly one admin. `ADMIN_USERNAME` / `ADMIN_PASSWORD` create it on the first start, when no admin row exists; after that the console owns it. The Account page (`/admin/account`) changes the username and password through `PATCH /admin/account`, which requires the current password, so a restart never overwrites a changed credential.
+- Devices are registered by the admin. Each device has a random `cgn_`-prefixed token; only its SHA-256 hash and last four characters are stored, and the plaintext token is returned once at creation/rotation. A token expires after the device's validity period; rotating replaces the hash, so the previous token stops working immediately.
+- Access tokens carry `sub` and `role`; the guard rejects a missing/invalid/expired token with 401 and the role guard rejects a wrong role with 403. Device access tokens are short-lived (`DEVICE_JWT_TTL_SECONDS`) and are exchanged from the long-lived device token.
+- Password hashes use Node's built-in scrypt (no native dependency). The comparison is constant-time and an unknown username still pays the hashing cost.
+- The frontend keeps the JWT in `localStorage` under a per-role key and checks it with `GET /auth/me`; the API remains the real boundary, the client guard only redirects.
+
 ## Proposed stack
 
 | Layer | Choice | Notes |
 | --- | --- | --- |
 | Frontend | Next.js 16 App Router, React 19, Tailwind CSS 4 | Already scaffolded |
 | Backend | NestJS 12, ESM, Vitest | Already scaffolded |
-| Primary DB | PostgreSQL | Planned |
+| Primary DB | PostgreSQL 18 (Compose service `db`) | In use; migrations run at backend startup |
+| Auth | JWT (HS256, `@nestjs/jwt`) + scrypt password hashing | Admin and device tokens; see *Authentication* below |
 | Vector search | pgvector extension | Suggested; stores embeddings in the primary DB |
 | Face/embedding | MediaPipe Face Landmarker + SFace int8 via ONNX Runtime Web | 128-d, Apache-2.0 weights; see *Face pipeline* below |
 | API contract | REST + OpenAPI | `@nestjs/swagger` is first-party |
@@ -120,6 +136,16 @@ Notes:
 ## Draft API
 
 ```
+POST   /auth/admin/login            { username, password } -> admin JWT
+POST   /auth/device/login           { token } -> device JWT
+GET    /auth/me                     current principal (admin or device)
+
+GET    /devices                     admin only
+POST   /devices                     admin only, returns the plaintext token once
+PATCH  /devices/:id                 admin only
+DELETE /devices/:id                 admin only
+POST   /devices/:id/token           admin only, rotates the token and returns it once
+
 POST   /members                     create member
 GET    /members                     list/search members
 GET    /members/:id

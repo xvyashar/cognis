@@ -1,12 +1,38 @@
 "use client";
 
 import Link from "next/link";
+import { useSyncExternalStore } from "react";
 
+import { AuthGuard } from "@/components/auth-guard";
 import { FaceCamera } from "@/components/face-camera";
 import { Logo } from "@/components/logo";
+import { clearSession, readSession } from "@/lib/auth/session";
 import { previewFace } from "@/lib/face/live-preview";
 
 export default function CheckInPage() {
+  return (
+    <AuthGuard scope="device">
+      <CheckInScreen />
+    </AuthGuard>
+  );
+}
+
+function subscribeToSession() {
+  return () => {};
+}
+
+function CheckInScreen() {
+  const deviceName = useSyncExternalStore(
+    subscribeToSession,
+    () => readSession("device")?.label ?? "",
+    () => "",
+  );
+
+  function signOut() {
+    clearSession("device");
+    window.location.replace("/check-in/login");
+  }
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="flex w-full shrink-0 items-center justify-between border-b border-line px-6 py-4 sm:px-10">
@@ -16,9 +42,20 @@ export default function CheckInPage() {
         >
           <Logo />
         </Link>
-        <span className="text-xs uppercase tracking-[0.18em] text-muted">
-          Check-in
-        </span>
+        <div className="flex items-center gap-4">
+          {deviceName && (
+            <span className="text-xs uppercase tracking-[0.18em] text-muted">
+              {deviceName}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={signOut}
+            className="text-xs text-muted transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       <main className="flex min-h-0 w-full flex-1 flex-col items-center gap-4 px-6 py-5 sm:gap-5 sm:px-10 sm:py-6">

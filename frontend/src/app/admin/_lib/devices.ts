@@ -1,70 +1,57 @@
-import type { Device } from "../_data/devices";
-import { formatDatePart, pad, parseDateTime } from "./datetime";
+import { formatDatePart, formatDateTime, pad } from "./datetime";
 
-const dayMs = 86_400_000;
-const tokenPrefix = "cgn_";
+export type Device = {
+  id: string;
+  name: string;
+  description: string;
+  tokenValidityDays: number;
+  tokenLast4: string;
+  tokenPreview: string;
+  tokenIssuedAt: string;
+  tokenExpiresAt: string;
+  createdAt: string;
+};
+
+export type IssuedDeviceToken = {
+  device: Device;
+  accessToken: string;
+};
 
 export const validityLimits = { min: 1, max: 3650 };
 
-export function createAccessToken() {
-  const bytes = new Uint8Array(16);
-
-  if (typeof crypto !== "undefined" && "getRandomValues" in crypto) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-
-  return `${tokenPrefix}${Array.from(bytes, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("")}`;
+export function formatValidity(days: number) {
+  return days === 1 ? "1 day" : `${days} days`;
 }
 
-export function maskAccessToken(token: string) {
-  return `${token.slice(0, tokenPrefix.length + 4)}••••${token.slice(-4)}`;
+/**
+ * Minute resolution keeps the value stable between renders; a millisecond
+ * snapshot would change on every read and loop React's external store.
+ */
+export function nowMs() {
+  return Math.floor(Date.now() / 60_000) * 60_000;
 }
 
-/** Current time as a `YYYY-MM-DDTHH:mm` value, the format used across the admin pages. */
-export function nowValue() {
-  const now = new Date();
+/** Formats an ISO timestamp in the admin's local time, matching `formatDateTime`. */
+export function formatTimestamp(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
 
-  return `${formatDatePart(
-    now.getFullYear(),
-    now.getMonth() + 1,
-    now.getDate(),
-  )}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
-}
-
-export function tokenExpiresAt(
-  device: Pick<Device, "tokenIssuedAt" | "tokenValidityDays">,
-) {
-  const issued = parseDateTime(device.tokenIssuedAt);
-  if (!issued) return device.tokenIssuedAt;
-
-  const [rawHour = "0", rawMinute = "0"] = issued.time.split(":");
-  const issuedAt = Date.UTC(
-    issued.year,
-    issued.month - 1,
-    issued.day,
-    Number(rawHour),
-    Number(rawMinute),
+  return formatDateTime(
+    `${formatDatePart(
+      date.getFullYear(),
+      date.getMonth() + 1,
+      date.getDate(),
+    )}T${pad(date.getHours())}:${pad(date.getMinutes())}`,
   );
-  const expiry = new Date(issuedAt + device.tokenValidityDays * dayMs);
-
-  return `${formatDatePart(
-    expiry.getUTCFullYear(),
-    expiry.getUTCMonth() + 1,
-    expiry.getUTCDate(),
-  )}T${pad(expiry.getUTCHours())}:${pad(expiry.getUTCMinutes())}`;
 }
 
 /** `now` is null until the client has mounted, since prerendering may not read the clock. */
-export function isTokenExpired(device: Device, now: string | null) {
-  return now !== null && tokenExpiresAt(device) <= now;
-}
+export function isTokenExpired(
+  device: Pick<Device, "tokenExpiresAt">,
+  now: number | null,
+) {
+  if (now === null) return false;
 
-export function formatValidity(days: number) {
-  return days === 1 ? "1 day" : `${days} days`;
+  const expiresAt = Date.parse(device.tokenExpiresAt);
+  return Number.isFinite(expiresAt) && expiresAt <= now;
 }

@@ -8,7 +8,7 @@ Agent-facing knowledge base for this repository. Read `MEMORY.md` first when res
 | `CONVENTIONS.md` | Stack, commands, code conventions, repo gotchas |
 | `MEMORY.md` | Current state, decisions log, open questions, next steps |
 
-Last updated: 2026-11-27 (backend scaffold; admin pages are mock-data UIs; Members dialog has client-side face enrollment with MediaPipe + SFace; `/check-in` shows the live camera with the face square).
+Last updated: 2026-11-27 (Postgres + JWT auth backend and device management; admin Members/Events/Attendance pages are mock-data UIs; Members dialog has client-side face enrollment with MediaPipe + SFace; `/check-in` shows the live camera with the face square and is gated by a device token).
 
 ## Quick reference
 
@@ -30,4 +30,4 @@ npm run lint
 npm run build
 ```
 
-No database, migrations or CI exist yet. Both apps are packaged with Docker Compose (`docker-compose.yml`); see the root README for commands.
+PostgreSQL 18 is part of `docker-compose.yml` (`db` service); migrations run when the backend starts. Both apps are packaged with Docker Compose; see the root README for commands.
