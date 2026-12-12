@@ -3,10 +3,14 @@
 import { useRef, useState } from "react";
 
 import type { AssetProgress } from "@/lib/face/assets";
-import { findDuplicate } from "@/lib/face/duplicates";
+import { checkDuplicate } from "@/lib/face/duplicates";
 import { loadFaceRuntime, type FaceRuntime } from "@/lib/face/runtime";
 import { bitmapFromFile } from "@/lib/face/source";
-import type { FaceEmbedding, FaceEnrollmentSuccess } from "@/lib/face/types";
+import type {
+  FaceEmbedding,
+  FaceEnrollmentSuccess,
+  FaceSummary,
+} from "@/lib/face/types";
 
 import { FaceCamera } from "@/components/face-camera";
 
@@ -30,12 +34,18 @@ type Mode = "camera" | "upload";
 
 export function FaceEnrollmentSection({
   value,
-  others,
+  enrolled,
+  token,
+  excludeMemberId,
   onChange,
+  onRemove,
 }: {
   value: FaceEmbedding | null;
-  others: { memberName: string; embedding: FaceEmbedding }[];
-  onChange: (embedding: FaceEmbedding | null) => void;
+  enrolled: FaceSummary | null;
+  token: string | null;
+  excludeMemberId: string | null;
+  onChange: (embedding: FaceEmbedding) => void;
+  onRemove: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [load, setLoad] = useState<LoadState>({ phase: "idle" });
@@ -45,6 +55,14 @@ export function FaceEnrollmentSection({
   const [replacing, setReplacing] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const stored = value ?? enrolled;
+  const storedQuality = value ? value.quality : enrolled?.quality;
+  const storedDate = value
+    ? new Date(value.capturedAt)
+    : enrolled
+      ? new Date(enrolled.createdAt)
+      : null;
 
   async function startRuntime() {
     setLoad({ phase: "loading", progress: null });
@@ -67,7 +85,7 @@ export function FaceEnrollmentSection({
 
   function expand() {
     setExpanded(true);
-    setReplacing(value === null);
+    setReplacing(value === null && enrolled === null);
     if (runtime) {
       setLoad({ phase: "ready" });
       return;
@@ -92,7 +110,11 @@ export function FaceEnrollmentSection({
         return;
       }
 
-      const duplicate = findDuplicate(result.embedding, others);
+      const duplicate = await checkDuplicate(
+        result.embedding.vector,
+        token,
+        excludeMemberId,
+      );
       if (duplicate) {
         setAttempt({ phase: "done", result, duplicate });
         return;
@@ -137,7 +159,7 @@ export function FaceEnrollmentSection({
   const showCapture =
     load.phase === "ready" &&
     attempt.phase === "idle" &&
-    (value === null || replacing);
+    (stored === null || replacing);
 
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-line bg-background/50 p-4">
@@ -145,8 +167,8 @@ export function FaceEnrollmentSection({
         <div className="min-w-0">
           <h3 className="text-xs font-medium">Face enrollment</h3>
           <p className="mt-1 text-xs leading-relaxed text-muted">
-            {value
-              ? `Face on file · quality ${value.quality}/100`
+            {storedQuality !== undefined && storedQuality !== null
+              ? `Face on file · quality ${Math.round(storedQuality)}/100`
               : "Optional. The face is used to recognize this member at check-in."}
           </p>
         </div>
@@ -156,7 +178,7 @@ export function FaceEnrollmentSection({
             onClick={expand}
             className="shrink-0 rounded-md border border-line px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-surface-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
           >
-            {value ? "Replace face" : "Add face"}
+            {stored ? "Replace face" : "Add face"}
           </button>
         )}
       </div>
@@ -214,19 +236,21 @@ export function FaceEnrollmentSection({
                 });
               }}
               onRemove={() => {
-                onChange(null);
+                onRemove();
                 reset();
               }}
             />
           )}
 
-          {attempt.phase === "idle" && value && !replacing && (
+          {attempt.phase === "idle" && stored && !replacing && (
             <div className="flex items-center justify-between gap-3 rounded-md border border-line px-3 py-2.5">
               <div className="min-w-0">
                 <p className="text-xs">Face on file</p>
                 <p className="mt-0.5 text-xs text-muted">
-                  Quality {value.quality}/100 ·{" "}
-                  {new Date(value.capturedAt).toLocaleDateString()}
+                  Quality {storedQuality !== null && storedQuality !== undefined
+                    ? `${Math.round(storedQuality)}/100`
+                    : "unknown"}
+                  {storedDate ? ` · ${storedDate.toLocaleDateString()}` : ""}
                 </p>
               </div>
               <div className="flex shrink-0 gap-2">
@@ -239,7 +263,7 @@ export function FaceEnrollmentSection({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onChange(null)}
+                  onClick={onRemove}
                   className="rounded-md border border-line px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-danger"
                 >
                   Remove

@@ -8,7 +8,7 @@ Agent-facing knowledge base for this repository. Read `MEMORY.md` first when res
 | `CONVENTIONS.md` | Stack, commands, code conventions, repo gotchas |
 | `MEMORY.md` | Current state, decisions log, open questions, next steps |
 
-Last updated: 2026-12-10 (Postgres + JWT auth backend; admin Devices and Members pages are wired to the API, Events and Attendance are mock-data UIs; Members dialog has client-side face enrollment with MediaPipe + SFace; `/check-in` shows the live camera with the face square and is gated by a device token).
+Last updated: 2026-12-12 (Postgres + pgvector + JWT auth backend; admin Devices and Members pages are wired to the API, Events and Attendance are mock-data UIs; Members dialog enrolls faces through `POST /members/:id/embeddings` with MediaPipe + SFace; `/check-in` shows the live camera with the face square and is gated by a device token).
 
 ## Quick reference
 

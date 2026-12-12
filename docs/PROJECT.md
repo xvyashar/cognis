@@ -2,7 +2,7 @@
 
 Cognis is a simple face-recognition based attendance system. Members enroll a face once; at an event they stand in front of a camera, the app recognizes them and records attendance. Admins manage members, events and attendance reports.
 
-Status: auth backend and devices/members CRUD implemented (Postgres, migrations, admin/device JWT login); the frontend admin shell has Devices and Members pages wired to the API, while Events and Attendance are still mock-data UIs. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
+Status: auth backend and devices/members CRUD implemented (Postgres + pgvector, migrations, admin/device JWT login); the frontend admin shell has Devices and Members pages wired to the API, while Events and Attendance are still mock-data UIs. Face enrollment (capture/upload → validation → embedding) runs in the Add/Edit Member dialog and the embedding is stored in `face_embeddings` through the admin API. This document is the intended design, not a description of implemented features unless noted.
 
 ## Product requirements
 
@@ -194,7 +194,8 @@ camera frame / uploaded image
 - On the dev machine, with a real camera, the square updates ~29/s and the page renders at ~30 fps while the camera is open: one preview detect costs ~25-30 ms on the GPU delegate, against ~50 ms on the CPU path a worker is limited to. Measure this with a real camera — a synthetic `captureStream` canvas redrawn on the page thread inflates both numbers badly. A `willReadFrequently` canvas is several times slower than a GPU-backed one, and feeding the full video element is slower than a small copy.
 - Code is split by responsibility in `frontend/src/lib/face/`: `assets`, `tasks`, `pipeline`, `live`, `duplicates`, `canvas`, `source`, `runtime` (worker client) and `worker/` (protocol + inference host).
 - Assets are staged by `frontend/scripts/sync-face-assets.mjs` (predev/prebuild) and served `immutable`; ~43 MB first run, cached afterwards, with an explicit download-progress panel in the dialog.
-- Embeddings and preview crops stay in React state for the session only; nothing is persisted or logged until the backend endpoint exists.
+- Enrolling a face saves the member first, then posts the 128-d vector to `POST /members/:id/embeddings`. The backend validates the model id and dimension, stores one vector per member (re-enrolling replaces it) and returns only a summary (`model`, `quality`, `createdAt`). `DELETE /members/:id/embeddings` removes it. The aligned preview crop never leaves the browser, and vectors are never returned or logged.
+- The duplicate warning asks the server (`POST /members/embeddings/check`) for the nearest other member with pgvector cosine distance and warns at ≥ 0.45. A failed check only skips the warning.
 
 ## Key risks and constraints
 

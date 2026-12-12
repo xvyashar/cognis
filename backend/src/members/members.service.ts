@@ -6,6 +6,8 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
 import { isUniqueViolation } from '../database/query-errors.js';
+import { FaceEmbedding } from './face-embedding.entity.js';
+import { toFaceSummary, type FaceSummary } from './face-embeddings.service.js';
 import { Member } from './member.entity.js';
 import type { CreateMemberBody, UpdateMemberBody } from './member.schemas.js';
 
@@ -17,6 +19,7 @@ export type MemberView = {
   isActive: boolean;
   createdAt: string;
   updatedAt: string;
+  face: FaceSummary | null;
 };
 
 @Injectable()
@@ -24,11 +27,31 @@ export class MembersService {
   constructor(
     @InjectRepository(Member)
     private readonly members: Repository<Member>,
+    @InjectRepository(FaceEmbedding)
+    private readonly embeddings: Repository<FaceEmbedding>,
   ) {}
 
   async list(): Promise<MemberView[]> {
     const members = await this.members.find({ order: { createdAt: 'DESC' } });
-    return members.map(toMemberView);
+    const faces = await this.embeddings.find({
+      select: {
+        memberId: true,
+        model: true,
+        quality: true,
+        createdAt: true,
+      },
+    });
+    const faceByMember = new Map(
+      faces.map((face) => [face.memberId, toFaceSummary(face)]),
+    );
+
+    return members.map((member) =>
+      toMemberView(member, faceByMember.get(member.id) ?? null),
+    );
+  }
+
+  async findOne(id: string): Promise<MemberView> {
+    return toMemberView(await this.findById(id), await this.faceSummary(id));
   }
 
   async findById(id: string): Promise<Member> {
@@ -58,7 +81,7 @@ export class MembersService {
     if (input.email !== undefined) member.email = input.email;
     if (input.isActive !== undefined) member.isActive = input.isActive;
 
-    return toMemberView(await this.save(member));
+    return toMemberView(await this.save(member), await this.faceSummary(id));
   }
 
   /** Soft delete: the row stays so attendance history keeps its member. */
@@ -68,6 +91,11 @@ export class MembersService {
 
     member.isActive = false;
     await this.save(member);
+  }
+
+  private async faceSummary(id: string): Promise<FaceSummary | null> {
+    const row = await this.embeddings.findOne({ where: { memberId: id } });
+    return row ? toFaceSummary(row) : null;
   }
 
   private async save(member: Member): Promise<Member> {
@@ -84,7 +112,10 @@ export class MembersService {
   }
 }
 
-export function toMemberView(member: Member): MemberView {
+export function toMemberView(
+  member: Member,
+  face: FaceSummary | null = null,
+): MemberView {
   return {
     id: member.id,
     fullName: member.fullName,
@@ -93,5 +124,6 @@ export function toMemberView(member: Member): MemberView {
     isActive: member.isActive,
     createdAt: member.createdAt.toISOString(),
     updatedAt: member.updatedAt.toISOString(),
+    face,
   };
 }

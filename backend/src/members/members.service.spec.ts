@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { QueryFailedError, type Repository } from 'typeorm';
 import { describe, expect, it, vi } from 'vitest';
+import { FaceEmbedding } from './face-embedding.entity.js';
 import { Member } from './member.entity.js';
 import { MembersService } from './members.service.js';
 
@@ -18,8 +19,21 @@ function makeRepository() {
   };
 }
 
-function makeService(repository: ReturnType<typeof makeRepository>) {
-  return new MembersService(repository as unknown as Repository<Member>);
+function makeEmbeddingsRepository() {
+  return {
+    find: vi.fn().mockResolvedValue([]),
+    findOne: vi.fn().mockResolvedValue(null),
+  };
+}
+
+function makeService(
+  repository: ReturnType<typeof makeRepository>,
+  embeddings = makeEmbeddingsRepository(),
+) {
+  return new MembersService(
+    repository as unknown as Repository<Member>,
+    embeddings as unknown as Repository<FaceEmbedding>,
+  );
 }
 
 function member(overrides: Partial<Member> = {}): Member {
@@ -68,6 +82,7 @@ describe('MembersService', () => {
     expect(list).toHaveLength(1);
     expect(list[0]?.id).toBe('member-id');
     expect(list[0]?.createdAt).toEqual(expect.any(String));
+    expect(list[0]?.face).toBeNull();
   });
 
   it('rejects a duplicate identifier or email with a conflict', async () => {

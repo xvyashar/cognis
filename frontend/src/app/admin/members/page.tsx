@@ -10,7 +10,7 @@ import {
 
 import { apiRequest } from "@/lib/api";
 import { readSession } from "@/lib/auth/session";
-import type { FaceEmbedding } from "@/lib/face/types";
+import type { FaceEmbedding, FaceSummary } from "@/lib/face/types";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, XIcon } from "../_components/icons";
 import { RowActions } from "../_components/row-actions";
@@ -44,9 +44,7 @@ export default function MembersPage() {
   const [pendingDelete, setPendingDelete] = useState<Member | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pendingFace, setPendingFace] = useState<FaceEmbedding | null>(null);
-  const [faceEnrollments, setFaceEnrollments] = useState<
-    Record<string, FaceEmbedding>
-  >({});
+  const [faceRemoved, setFaceRemoved] = useState(false);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -85,16 +83,6 @@ export default function MembersPage() {
       ),
     );
   }, [members, query]);
-
-  const otherFaces = useMemo(
-    () =>
-      members.flatMap((member) => {
-        const embedding = faceEnrollments[member.id];
-        if (!embedding || member.id === editingId) return [];
-        return [{ memberName: member.fullName, embedding }];
-      }),
-    [members, faceEnrollments, editingId],
-  );
 
   async function deactivateMember(id: string) {
     const token = adminToken();
@@ -139,6 +127,7 @@ export default function MembersPage() {
     setEditingId(null);
     setForm(emptyForm);
     setPendingFace(null);
+    setFaceRemoved(false);
     setFormError("");
     showDialog();
   }
@@ -150,7 +139,8 @@ export default function MembersPage() {
       identifier: member.identifier,
       email: member.email,
     });
-    setPendingFace(faceEnrollments[member.id] ?? null);
+    setPendingFace(null);
+    setFaceRemoved(false);
     setFormError("");
     showDialog();
   }
@@ -194,33 +184,69 @@ export default function MembersPage() {
     setSubmitting(true);
     setFormError("");
 
+    const isNew = editingId === null;
+
     try {
-      const saved = editingId
-        ? await apiRequest<Member>(`/members/${editingId}`, {
-            method: "PATCH",
+      let saved = isNew
+        ? await apiRequest<Member>("/members", {
+            method: "POST",
             token,
             body: values,
           })
-        : await apiRequest<Member>("/members", {
-            method: "POST",
+        : await apiRequest<Member>(`/members/${editingId}`, {
+            method: "PATCH",
             token,
             body: values,
           });
 
-      setMembers((current) =>
-        editingId
-          ? current.map((member) =>
-              member.id === saved.id ? saved : member,
-            )
-          : [saved, ...current],
-      );
+      try {
+        if (pendingFace) {
+          const face = await apiRequest<FaceSummary>(
+            `/members/${saved.id}/embeddings`,
+            {
+              method: "POST",
+              token,
+              body: {
+                embedding: Array.from(pendingFace.vector),
+                model: pendingFace.model,
+                quality: pendingFace.quality,
+                source: pendingFace.source,
+              },
+            },
+          );
+          saved = { ...saved, face };
+        } else if (faceRemoved) {
+          await apiRequest<void>(`/members/${saved.id}/embeddings`, {
+            method: "DELETE",
+            token,
+          });
+          saved = { ...saved, face: null };
+        }
+      } catch (cause) {
+        setEditingId(saved.id);
+        setMembers((current) =>
+          isNew
+            ? [saved, ...current]
+            : current.map((member) =>
+                member.id === saved.id ? saved : member,
+              ),
+        );
+        setFormError(
+          messageOf(
+            cause,
+            "The member was saved, but the face could not be stored.",
+          ),
+        );
+        return;
+      }
 
-      setFaceEnrollments((current) => {
-        const next = { ...current };
-        if (pendingFace) next[saved.id] = pendingFace;
-        else delete next[saved.id];
-        return next;
-      });
+      setMembers((current) =>
+        isNew
+          ? [saved, ...current]
+          : current.map((member) =>
+              member.id === saved.id ? saved : member,
+            ),
+      );
 
       setQuery("");
       dialogRef.current?.close();
@@ -230,6 +256,10 @@ export default function MembersPage() {
       setSubmitting(false);
     }
   }
+
+  const storedFace = editingId
+    ? (members.find((member) => member.id === editingId)?.face ?? null)
+    : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -385,6 +415,7 @@ export default function MembersPage() {
           setFormError("");
           setEditingId(null);
           setPendingFace(null);
+          setFaceRemoved(false);
           setDialogOpen(false);
         }}
         onClick={(event) => {
@@ -455,8 +486,17 @@ export default function MembersPage() {
             <FaceEnrollmentSection
               key={dialogOpen ? "open" : "closed"}
               value={pendingFace}
-              others={otherFaces}
-              onChange={setPendingFace}
+              enrolled={faceRemoved ? null : storedFace}
+              token={adminToken()}
+              excludeMemberId={editingId}
+              onChange={(embedding) => {
+                setPendingFace(embedding);
+                setFaceRemoved(false);
+              }}
+              onRemove={() => {
+                setPendingFace(null);
+                setFaceRemoved(storedFace !== null);
+              }}
             />
 
             {formError && <p className="text-xs text-danger">{formError}</p>}

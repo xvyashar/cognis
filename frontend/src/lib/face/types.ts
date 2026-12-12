@@ -7,6 +7,12 @@ export type FaceEmbedding = {
   source: "camera" | "upload";
 };
 
+export type FaceSummary = {
+  model: string;
+  quality: number | null;
+  createdAt: string;
+};
+
 export type FaceIssueCode =
   | "no_face"
   | "multiple_faces"

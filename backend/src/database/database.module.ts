@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule, type TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { InitialAuth1795737600000 } from './migrations/1795737600000-initial-auth.js';
 import { Members1795737601000 } from './migrations/1795737601000-members.js';
+import { FaceEmbeddings1795737602000 } from './migrations/1795737602000-face-embeddings.js';
 
 @Module({
   imports: [
@@ -19,7 +20,11 @@ import { Members1795737601000 } from './migrations/1795737601000-members.js';
         autoLoadEntities: true,
         synchronize: false,
         migrationsRun: true,
-        migrations: [InitialAuth1795737600000, Members1795737601000],
+        migrations: [
+          InitialAuth1795737600000,
+          Members1795737601000,
+          FaceEmbeddings1795737602000,
+        ],
       }),
     }),
   ],

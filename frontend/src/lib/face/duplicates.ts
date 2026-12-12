@@ -1,30 +1,28 @@
-import { FACE_DUPLICATE_SIMILARITY } from "./config";
-import type { FaceEmbedding } from "./types";
+import { apiRequest } from "@/lib/api";
 
-export type DuplicateMatch = { memberName: string; score: number };
+export type DuplicateMatch = { memberId: string; memberName: string; score: number };
 
-/** Embeddings are L2-normalised, so the dot product is the cosine. */
-export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  let dot = 0;
-  const length = Math.min(a.length, b.length);
-  for (let i = 0; i < length; i++) dot += a[i] * b[i];
-  return dot;
-}
+/**
+ * The vectors stay on the server, so the duplicate warning is a metadata
+ * lookup. A failed check only skips the warning; it must not block enrollment.
+ */
+export async function checkDuplicate(
+  vector: Float32Array,
+  token: string | null,
+  excludeMemberId: string | null,
+): Promise<DuplicateMatch | null> {
+  if (!token) return null;
 
-export function findDuplicate(
-  embedding: FaceEmbedding,
-  others: { memberName: string; embedding: FaceEmbedding }[],
-): DuplicateMatch | null {
-  let best: DuplicateMatch | null = null;
-
-  for (const other of others) {
-    if (other.embedding.model !== embedding.model) continue;
-    const score = cosineSimilarity(embedding.vector, other.embedding.vector);
-    if (score < FACE_DUPLICATE_SIMILARITY) continue;
-    if (!best || score > best.score) {
-      best = { memberName: other.memberName, score };
-    }
+  try {
+    return await apiRequest<DuplicateMatch | null>("/members/embeddings/check", {
+      method: "POST",
+      token,
+      body: {
+        embedding: Array.from(vector),
+        excludeMemberId: excludeMemberId ?? undefined,
+      },
+    });
+  } catch {
+    return null;
   }
-
-  return best;
 }
