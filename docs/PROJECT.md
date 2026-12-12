@@ -2,7 +2,7 @@
 
 Cognis is a simple face-recognition based attendance system. Members enroll a face once; at an event they stand in front of a camera, the app recognizes them and records attendance. Admins manage members, events and attendance reports.
 
-Status: auth backend implemented (Postgres, migrations, admin/device JWT login, device CRUD); the frontend admin shell has mock-data Members, Events and Attendance pages, and its Devices page is wired to the API. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
+Status: auth backend and devices/members CRUD implemented (Postgres, migrations, admin/device JWT login); the frontend admin shell has Devices and Members pages wired to the API, while Events and Attendance are still mock-data UIs. Face enrollment (capture/upload → validation → embedding) is implemented in the Add/Edit Member dialog, client-side and session-local. This document is the intended design, not a description of implemented features unless noted.
 
 ## Product requirements
 

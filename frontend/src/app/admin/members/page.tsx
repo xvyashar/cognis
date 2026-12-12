@@ -1,30 +1,45 @@
 "use client";
 
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
 } from "react";
 
-import { createId } from "@/lib/id";
+import { apiRequest } from "@/lib/api";
+import { readSession } from "@/lib/auth/session";
 import type { FaceEmbedding } from "@/lib/face/types";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, XIcon } from "../_components/icons";
 import { RowActions } from "../_components/row-actions";
 import { FaceEnrollmentSection } from "./_components/face-enrollment";
-import { mockMembers, type Member } from "../_data/members";
+import type { Member } from "../_data/members";
 
 const fieldClass =
   "w-full rounded-md border border-line bg-background px-3 py-2 text-sm text-foreground transition-colors placeholder:text-muted focus:border-muted focus:outline-none";
 
 const emptyForm = { fullName: "", identifier: "", email: "" };
 
+function adminToken() {
+  return readSession("admin")?.accessToken ?? null;
+}
+
+function messageOf(cause: unknown, fallback: string) {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
 export default function MembersPage() {
-  const [members, setMembers] = useState(mockMembers);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Member | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -33,6 +48,32 @@ export default function MembersPage() {
     Record<string, FaceEmbedding>
   >({});
   const dialogRef = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const token = adminToken();
+    if (!token) return;
+
+    let active = true;
+
+    apiRequest<Member[]>("/members", { token })
+      .then((list) => {
+        if (!active) return;
+        setMembers(list);
+        setLoadError("");
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setLoadError(messageOf(cause, "Could not load members."));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -55,21 +96,43 @@ export default function MembersPage() {
     [members, faceEnrollments, editingId],
   );
 
-  function removeMember(id: string) {
-    setMembers((current) => current.filter((member) => member.id !== id));
-    setFaceEnrollments((current) => {
-      const next = { ...current };
-      delete next[id];
-      return next;
-    });
+  async function deactivateMember(id: string) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      await apiRequest<void>(`/members/${id}`, { method: "DELETE", token });
+      setMembers((current) =>
+        current.map((member) =>
+          member.id === id ? { ...member, isActive: false } : member,
+        ),
+      );
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not deactivate the member."));
+    }
   }
 
-  function toggleMember(id: string) {
-    setMembers((current) =>
-      current.map((member) =>
-        member.id === id ? { ...member, isActive: !member.isActive } : member,
-      ),
-    );
+  async function toggleMember(member: Member) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      const updated = await apiRequest<Member>(`/members/${member.id}`, {
+        method: "PATCH",
+        token,
+        body: { isActive: !member.isActive },
+      });
+
+      setMembers((current) =>
+        current.map((entry) => (entry.id === updated.id ? updated : entry)),
+      );
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not change the member status."));
+    }
   }
 
   function openAddDialog() {
@@ -109,8 +172,12 @@ export default function MembersPage() {
     setFormError("");
   }
 
-  function submitMember(event: FormEvent<HTMLFormElement>) {
+  async function submitMember(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
+
+    const token = adminToken();
+    if (!token) return;
 
     const fullName = form.fullName.trim();
     if (!fullName) {
@@ -118,53 +185,50 @@ export default function MembersPage() {
       return;
     }
 
-    const identifier = form.identifier.trim();
-    const duplicateIdentifier =
-      identifier !== "" &&
-      members.some(
-        (member) =>
-          member.id !== editingId &&
-          member.identifier.toLowerCase() === identifier.toLowerCase(),
-      );
+    const values = {
+      fullName,
+      identifier: form.identifier.trim(),
+      email: form.email.trim(),
+    };
 
-    if (duplicateIdentifier) {
-      setFormError(`Another member already uses ${identifier}.`);
-      return;
-    }
+    setSubmitting(true);
+    setFormError("");
 
-    const email = form.email.trim();
-    const id = editingId ?? createId();
+    try {
+      const saved = editingId
+        ? await apiRequest<Member>(`/members/${editingId}`, {
+            method: "PATCH",
+            token,
+            body: values,
+          })
+        : await apiRequest<Member>("/members", {
+            method: "POST",
+            token,
+            body: values,
+          });
 
-    if (editingId) {
       setMembers((current) =>
-        current.map((member) =>
-          member.id === editingId
-            ? { ...member, fullName, identifier, email }
-            : member,
-        ),
+        editingId
+          ? current.map((member) =>
+              member.id === saved.id ? saved : member,
+            )
+          : [saved, ...current],
       );
-    } else {
-      setMembers((current) => [
-        {
-          id,
-          fullName,
-          identifier,
-          email,
-          isActive: true,
-        },
-        ...current,
-      ]);
+
+      setFaceEnrollments((current) => {
+        const next = { ...current };
+        if (pendingFace) next[saved.id] = pendingFace;
+        else delete next[saved.id];
+        return next;
+      });
+
+      setQuery("");
+      dialogRef.current?.close();
+    } catch (cause) {
+      setFormError(messageOf(cause, "Could not save the member."));
+    } finally {
+      setSubmitting(false);
     }
-
-    setFaceEnrollments((current) => {
-      const next = { ...current };
-      if (pendingFace) next[id] = pendingFace;
-      else delete next[id];
-      return next;
-    });
-
-    setQuery("");
-    dialogRef.current?.close();
   }
 
   return (
@@ -203,7 +267,27 @@ export default function MembersPage() {
         </p>
       </div>
 
-      {members.length === 0 ? (
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+          <p className="text-xs text-danger">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setReloadKey((key) => key + 1);
+            }}
+            className="rounded-md border border-line px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {actionError && <p className="text-xs text-danger">{actionError}</p>}
+
+      {loading ? (
+        <p className="py-12 text-center text-sm text-muted">Loading members…</p>
+      ) : members.length === 0 ? (
         <p className="py-12 text-center text-sm text-muted">
           No members yet. Add your first member to get started.
         </p>
@@ -240,7 +324,7 @@ export default function MembersPage() {
                     <td className="py-4 pr-4">
                       <MemberStatusButton
                         member={member}
-                        onToggle={() => toggleMember(member.id)}
+                        onToggle={() => void toggleMember(member)}
                       />
                     </td>
                     <td className="py-4 text-right">
@@ -285,7 +369,7 @@ export default function MembersPage() {
                 <div className="mt-3">
                   <MemberStatusButton
                     member={member}
-                    onToggle={() => toggleMember(member.id)}
+                    onToggle={() => void toggleMember(member)}
                   />
                 </div>
               </li>
@@ -388,9 +472,14 @@ export default function MembersPage() {
             </button>
             <button
               type="submit"
-              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              disabled={submitting}
+              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-60"
             >
-              {editingId ? "Save changes" : "Add member"}
+              {submitting
+                ? "Saving…"
+                : editingId
+                  ? "Save changes"
+                  : "Add member"}
             </button>
           </div>
         </form>
@@ -398,12 +487,12 @@ export default function MembersPage() {
 
       <ConfirmDialog
         open={pendingDelete !== null}
-        title={`Delete ${pendingDelete?.fullName ?? "member"}?`}
-        description="Their enrollment and check-in history will no longer be available from this list."
-        confirmLabel="Delete member"
+        title={`Deactivate ${pendingDelete?.fullName ?? "member"}?`}
+        description="The member stays in the directory as inactive and cannot check in. Their attendance history stays intact."
+        confirmLabel="Deactivate member"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete) removeMember(pendingDelete.id);
+          if (pendingDelete) void deactivateMember(pendingDelete.id);
           setPendingDelete(null);
         }}
       />
