@@ -1,19 +1,31 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 
 import { apiRequest } from "@/lib/api";
 import { readSession } from "@/lib/auth/session";
+import { ConfirmDialog } from "../_components/confirm-dialog";
 import { DateTimePicker } from "../_components/date-time-picker";
-import { DownloadIcon } from "../_components/icons";
+import { DownloadIcon, XIcon } from "../_components/icons";
+import { RowActions } from "../_components/row-actions";
 import {
   formatDateTime,
+  fromLocalDateTimeValue,
   parseDateTime,
   toDateTimeValue,
   toLocalDateTimeValue,
 } from "../_lib/datetime";
 
 const NOT_ATTACHED = "not-attached";
+
+const fieldClass =
+  "w-full rounded-md border border-line bg-background px-3 py-2 text-sm text-foreground transition-colors placeholder:text-muted focus:border-muted focus:outline-none";
 
 type ApiAttendance = {
   id: string;
@@ -31,6 +43,11 @@ type ApiAttendance = {
 };
 
 type ApiEvent = {
+  id: string;
+  name: string;
+};
+
+type ApiDevice = {
   id: string;
   name: string;
 };
@@ -66,13 +83,25 @@ function csvCell(value: string) {
 export default function AttendanceLogsPage() {
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [events, setEvents] = useState<ApiEvent[]>([]);
+  const [devices, setDevices] = useState<ApiDevice[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [editing, setEditing] = useState<AttendanceLog | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AttendanceLog | null>(
+    null,
+  );
+  const [formEventId, setFormEventId] = useState("");
+  const [formDeviceId, setFormDeviceId] = useState("");
+  const [formCheckedInAt, setFormCheckedInAt] = useState("");
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     const token = adminToken();
@@ -83,8 +112,9 @@ export default function AttendanceLogsPage() {
     Promise.all([
       apiRequest<ApiAttendance[]>("/attendance", { token }),
       apiRequest<ApiEvent[]>("/events", { token }),
+      apiRequest<ApiDevice[]>("/devices", { token }),
     ])
-      .then(([attendanceRows, eventList]) => {
+      .then(([attendanceRows, eventList, deviceList]) => {
         if (!active) return;
         setLogs(
           attendanceRows.map((row) => ({
@@ -93,6 +123,9 @@ export default function AttendanceLogsPage() {
           })),
         );
         setEvents(eventList.map((event) => ({ id: event.id, name: event.name })));
+        setDevices(
+          deviceList.map((device) => ({ id: device.id, name: device.name })),
+        );
         setLoadError("");
       })
       .catch((cause: unknown) => {
@@ -153,6 +186,84 @@ export default function AttendanceLogsPage() {
     setSelectedTags([]);
     setFrom("");
     setTo("");
+  }
+
+  function openEdit(log: AttendanceLog) {
+    setEditing(log);
+    setFormEventId(log.eventId ?? "");
+    setFormDeviceId(log.deviceId ?? "");
+    setFormCheckedInAt(log.checkedInAt);
+    setFormError("");
+    dialogRef.current?.showModal();
+  }
+
+  async function removeLog(id: string) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      await apiRequest<void>(`/attendance/${id}`, { method: "DELETE", token });
+      setLogs((current) => current.filter((log) => log.id !== id));
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not delete the attendance log."));
+    }
+  }
+
+  function closeEdit() {
+    dialogRef.current?.close();
+  }
+
+  async function submitEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting || !editing) return;
+
+    const token = adminToken();
+    if (!token) return;
+
+    if (!formCheckedInAt) {
+      setFormError("Choose a check-in date and time.");
+      return;
+    }
+
+    const checkedInAt = fromLocalDateTimeValue(formCheckedInAt);
+    if (!checkedInAt) {
+      setFormError("Choose a valid check-in date and time.");
+      return;
+    }
+
+    setSubmitting(true);
+    setFormError("");
+
+    try {
+      const updated = await apiRequest<ApiAttendance>(
+        `/attendance/${editing.id}`,
+        {
+          method: "PATCH",
+          token,
+          body: {
+            eventId: formEventId || null,
+            deviceId: formDeviceId || null,
+            checkedInAt,
+          },
+        },
+      );
+      const row: AttendanceLog = {
+        ...updated,
+        checkedInAt: toLocalDateTimeValue(updated.checkedInAt),
+      };
+      setLogs((current) =>
+        current
+          .map((log) => (log.id === row.id ? row : log))
+          .sort((a, b) => b.checkedInAt.localeCompare(a.checkedInAt)),
+      );
+      dialogRef.current?.close();
+    } catch (cause) {
+      setFormError(messageOf(cause, "Could not save the attendance log."));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   function exportReport() {
@@ -296,6 +407,8 @@ export default function AttendanceLogsPage() {
         </div>
       </div>
 
+      {actionError && <p className="text-xs text-danger">{actionError}</p>}
+
       {loadError && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
           <p className="text-xs text-danger">{loadError}</p>
@@ -334,6 +447,7 @@ export default function AttendanceLogsPage() {
                   <th className="pb-3 font-medium">Event</th>
                   <th className="pb-3 font-medium">Device</th>
                   <th className="pb-3 font-medium">Checked in</th>
+                  <th className="pb-3 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -355,6 +469,13 @@ export default function AttendanceLogsPage() {
                     <td className="py-4 tabular-nums">
                       {formatDateTime(log.checkedInAt)}
                     </td>
+                    <td className="py-4 text-right">
+                      <RowActions
+                        label={`check-in for ${log.memberName}`}
+                        onEdit={() => openEdit(log)}
+                        onDelete={() => setPendingDelete(log)}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -367,24 +488,160 @@ export default function AttendanceLogsPage() {
                 key={log.id}
                 className="rounded-lg border border-line bg-surface p-4"
               >
-                <p className="truncate font-medium">{log.memberName}</p>
-                {log.memberIdentifier && (
-                  <p className="mt-0.5 truncate text-xs text-muted">
-                    {log.memberIdentifier}
-                  </p>
-                )}
-                <p className="mt-1 text-xs text-muted">{log.eventName}</p>
-                <p className="mt-1 text-xs text-muted">
-                  Device: {log.deviceName || "—"}
-                </p>
-                <p className="mt-2 text-xs tabular-nums text-muted">
-                  {formatDateTime(log.checkedInAt)}
-                </p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{log.memberName}</p>
+                    {log.memberIdentifier && (
+                      <p className="mt-0.5 truncate text-xs text-muted">
+                        {log.memberIdentifier}
+                      </p>
+                    )}
+                    <p className="mt-1 text-xs text-muted">{log.eventName}</p>
+                    <p className="mt-1 text-xs text-muted">
+                      Device: {log.deviceName || "—"}
+                    </p>
+                    <p className="mt-2 text-xs tabular-nums text-muted">
+                      {formatDateTime(log.checkedInAt)}
+                    </p>
+                  </div>
+                  <RowActions
+                    label={`check-in for ${log.memberName}`}
+                    onEdit={() => openEdit(log)}
+                    onDelete={() => setPendingDelete(log)}
+                  />
+                </div>
               </li>
             ))}
           </ul>
         </>
       )}
+
+      <dialog
+        ref={dialogRef}
+        onClose={() => {
+          setEditing(null);
+          setFormEventId("");
+          setFormDeviceId("");
+          setFormCheckedInAt("");
+          setFormError("");
+        }}
+        onClick={(event) => {
+          if (event.target === dialogRef.current) dialogRef.current?.close();
+        }}
+        aria-labelledby="attendance-dialog-title"
+        className="m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-hidden rounded-lg border border-line bg-surface p-0 text-foreground backdrop:bg-black/70"
+      >
+        <form
+          onSubmit={submitEdit}
+          className="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col"
+        >
+          <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
+            <div>
+              <h2 id="attendance-dialog-title" className="text-sm font-semibold">
+                Edit attendance log
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Change the event, device or check-in time for{" "}
+                {editing?.memberName}.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={closeEdit}
+              aria-label="Close"
+              className="-mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+            >
+              <XIcon />
+            </button>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted">Event</span>
+              <select
+                value={formEventId}
+                onChange={(event) => {
+                  setFormEventId(event.target.value);
+                  setFormError("");
+                }}
+                className={fieldClass}
+              >
+                <option value="">Not Attached</option>
+                {events.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted">Device</span>
+              <select
+                value={formDeviceId}
+                onChange={(event) => {
+                  setFormDeviceId(event.target.value);
+                  setFormError("");
+                }}
+                className={fieldClass}
+              >
+                <option value="">None</option>
+                {devices.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted">Checked in</span>
+              <DateTimePicker
+                value={formCheckedInAt}
+                onChange={(value) => {
+                  setFormCheckedInAt(value);
+                  setFormError("");
+                }}
+                placeholder="Choose date and time"
+                ariaLabel="Checked in date and time"
+              />
+            </div>
+          </div>
+
+          {formError && (
+            <p className="px-5 pt-3 text-xs text-danger">{formError}</p>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-line px-5 py-3">
+            <button
+              type="button"
+              onClick={closeEdit}
+              className="rounded-md px-3 py-1.5 text-sm text-muted transition-colors hover:bg-surface-hover hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-60"
+            >
+              {submitting ? "Saving…" : "Save changes"}
+            </button>
+          </div>
+        </form>
+      </dialog>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title={`Delete check-in for ${pendingDelete?.memberName ?? "member"}?`}
+        description="The attendance log is removed permanently. This cannot be undone."
+        confirmLabel="Delete log"
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (pendingDelete) void removeLog(pendingDelete.id);
+          setPendingDelete(null);
+        }}
+      />
     </div>
   );
 }

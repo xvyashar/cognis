@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
   UnprocessableEntityException,
@@ -7,6 +8,7 @@ import {
 import type { ConfigService } from '@nestjs/config';
 import type { Repository } from 'typeorm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Device } from '../devices/device.entity.js';
 import { Event } from '../events/event.entity.js';
 import { Member } from '../members/member.entity.js';
 import { Attendance } from './attendance.entity.js';
@@ -27,10 +29,21 @@ function isoWeekdayOf(date: Date) {
 }
 
 function makeAttendanceRepository() {
+  const queryBuilder = {
+    where: vi.fn(),
+    andWhere: vi.fn(),
+    getExists: vi.fn().mockResolvedValue(false),
+  };
+  queryBuilder.where.mockReturnValue(queryBuilder);
+  queryBuilder.andWhere.mockReturnValue(queryBuilder);
+
   return {
     query: vi.fn().mockResolvedValue([]),
     find: vi.fn().mockResolvedValue([]),
     findOne: vi.fn().mockResolvedValue(null),
+    update: vi.fn().mockResolvedValue(undefined),
+    delete: vi.fn().mockResolvedValue(undefined),
+    createQueryBuilder: vi.fn().mockReturnValue(queryBuilder),
   };
 }
 
@@ -42,14 +55,22 @@ function makeEventsRepository() {
   };
 }
 
+function makeDevicesRepository() {
+  return {
+    exists: vi.fn().mockResolvedValue(true),
+  };
+}
+
 function makeService(
   attendance = makeAttendanceRepository(),
   events = makeEventsRepository(),
+  devices = makeDevicesRepository(),
   threshold = 0.363,
 ) {
   return new AttendanceService(
     attendance as unknown as Repository<Attendance>,
     events as unknown as Repository<Event>,
+    devices as unknown as Repository<Device>,
     {
       getOrThrow: vi.fn().mockReturnValue(threshold),
     } as unknown as ConfigService,
@@ -119,7 +140,12 @@ describe('AttendanceService', () => {
   it('rejects a match below the configured threshold', async () => {
     const attendance = makeAttendanceRepository();
     attendance.query.mockResolvedValue([makeMatch({ score: 0.2 })]);
-    const service = makeService(attendance, makeEventsRepository(), 0.363);
+    const service = makeService(
+      attendance,
+      makeEventsRepository(),
+      makeDevicesRepository(),
+      0.363,
+    );
 
     await expect(service.identify({ embedding, model })).resolves.toEqual({
       matched: false,
@@ -471,6 +497,238 @@ describe('AttendanceService', () => {
     const service = makeService();
 
     await expect(service.eventAttendance('missing')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('rejects editing a missing attendance log', async () => {
+    const service = makeService();
+
+    await expect(
+      service.updateAttendance('missing', { eventId: 'event-1' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('updates the event and checked-in time of a log', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: null,
+      deviceId: 'device-1',
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    attendance.query.mockResolvedValue([
+      {
+        id: 'attendance-1',
+        eventId: 'event-1',
+        eventName: 'Annual General Meeting',
+        deviceId: 'device-1',
+        deviceName: 'Front Desk',
+        memberId: 'member-1',
+        memberName: 'Amara Okafor',
+        memberIdentifier: 'EMP-001',
+        memberEmail: 'amara@example.com',
+        checkedInAt: new Date('2099-01-05T10:30:00Z'),
+        similarityScore: 0.9,
+        source: 'face',
+      },
+    ]);
+    const events = makeEventsRepository();
+    events.findOne.mockResolvedValue(makeEvent());
+    const service = makeService(attendance, events);
+
+    const result = await service.updateAttendance('attendance-1', {
+      eventId: 'event-1',
+      checkedInAt: '2099-01-05T10:30:00.000Z',
+    });
+
+    expect(result.eventId).toBe('event-1');
+    expect(result.checkedInAt).toBe('2099-01-05T10:30:00.000Z');
+    expect(attendance.update).toHaveBeenCalledWith('attendance-1', {
+      eventId: 'event-1',
+      deviceId: 'device-1',
+      occurrenceDate: dateKeyOf(new Date(2099, 0, 5, 9, 0, 0)),
+      checkedInAt: new Date('2099-01-05T10:30:00.000Z'),
+    });
+  });
+
+  it('detaches a log from its event when eventId is null', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: 'event-1',
+      deviceId: 'device-1',
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    attendance.query.mockResolvedValue([
+      {
+        id: 'attendance-1',
+        eventId: null,
+        eventName: null,
+        deviceId: 'device-1',
+        deviceName: 'Front Desk',
+        memberId: 'member-1',
+        memberName: 'Amara Okafor',
+        memberIdentifier: 'EMP-001',
+        memberEmail: 'amara@example.com',
+        checkedInAt: new Date('2099-01-05T09:05:00Z'),
+        similarityScore: 0.9,
+        source: 'face',
+      },
+    ]);
+    const service = makeService(attendance);
+
+    const result = await service.updateAttendance('attendance-1', {
+      eventId: null,
+    });
+
+    expect(result.eventId).toBeNull();
+    expect(result.eventName).toBe('Not Attached');
+    expect(attendance.createQueryBuilder).not.toHaveBeenCalled();
+    expect(attendance.update).toHaveBeenCalledWith('attendance-1', {
+      eventId: null,
+      deviceId: 'device-1',
+      occurrenceDate: null,
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+  });
+
+  it('rejects editing to a missing event', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: null,
+      deviceId: null,
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    const service = makeService(attendance);
+
+    await expect(
+      service.updateAttendance('attendance-1', { eventId: 'missing' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('rejects editing to an event occurrence the member already has', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: null,
+      deviceId: null,
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    const events = makeEventsRepository();
+    events.findOne.mockResolvedValue(makeEvent());
+    const queryBuilder = {
+      where: vi.fn(),
+      andWhere: vi.fn(),
+      getExists: vi.fn().mockResolvedValue(true),
+    };
+    queryBuilder.where.mockReturnValue(queryBuilder);
+    queryBuilder.andWhere.mockReturnValue(queryBuilder);
+    attendance.createQueryBuilder.mockReturnValue(queryBuilder);
+    const service = makeService(attendance, events);
+
+    await expect(
+      service.updateAttendance('attendance-1', { eventId: 'event-1' }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(attendance.update).not.toHaveBeenCalled();
+  });
+
+  it('updates the device of a log and detaches it when deviceId is null', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: 'event-1',
+      deviceId: 'device-1',
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    attendance.query.mockResolvedValue([
+      {
+        id: 'attendance-1',
+        eventId: 'event-1',
+        eventName: 'Annual General Meeting',
+        deviceId: 'device-2',
+        deviceName: 'Back desk',
+        memberId: 'member-1',
+        memberName: 'Amara Okafor',
+        memberIdentifier: 'EMP-001',
+        memberEmail: 'amara@example.com',
+        checkedInAt: new Date('2099-01-05T09:05:00Z'),
+        similarityScore: 0.9,
+        source: 'face',
+      },
+    ]);
+    const events = makeEventsRepository();
+    events.findOne.mockResolvedValue(makeEvent());
+    const devices = makeDevicesRepository();
+    const service = makeService(attendance, events, devices);
+
+    await service.updateAttendance('attendance-1', { deviceId: 'device-2' });
+
+    expect(devices.exists).toHaveBeenCalledWith({
+      where: { id: 'device-2' },
+    });
+    expect(attendance.update).toHaveBeenCalledWith('attendance-1', {
+      eventId: 'event-1',
+      deviceId: 'device-2',
+      occurrenceDate: dateKeyOf(new Date(2099, 0, 5, 9, 0, 0)),
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: 'event-1',
+      deviceId: 'device-2',
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    await service.updateAttendance('attendance-1', { deviceId: null });
+    expect(attendance.update).toHaveBeenLastCalledWith('attendance-1', {
+      eventId: 'event-1',
+      deviceId: null,
+      occurrenceDate: dateKeyOf(new Date(2099, 0, 5, 9, 0, 0)),
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+  });
+
+  it('rejects editing to a missing device', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({
+      id: 'attendance-1',
+      eventId: null,
+      deviceId: null,
+      memberId: 'member-1',
+      checkedInAt: new Date('2099-01-05T09:05:00Z'),
+    });
+    const devices = makeDevicesRepository();
+    devices.exists.mockResolvedValue(false);
+    const service = makeService(attendance, makeEventsRepository(), devices);
+
+    await expect(
+      service.updateAttendance('attendance-1', { deviceId: 'missing' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(attendance.update).not.toHaveBeenCalled();
+  });
+
+  it('deletes an attendance log', async () => {
+    const attendance = makeAttendanceRepository();
+    attendance.findOne.mockResolvedValue({ id: 'attendance-1' });
+    const service = makeService(attendance);
+
+    await service.removeAttendance('attendance-1');
+
+    expect(attendance.delete).toHaveBeenCalledWith({ id: 'attendance-1' });
+  });
+
+  it('rejects deleting a missing attendance log', async () => {
+    const service = makeService();
+
+    await expect(service.removeAttendance('missing')).rejects.toBeInstanceOf(
       NotFoundException,
     );
   });

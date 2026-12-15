@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -9,8 +10,13 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, type Repository } from 'typeorm';
+import { Device } from '../devices/device.entity.js';
 import { Event } from '../events/event.entity.js';
-import type { CheckInBody, IdentifyBody } from './attendance.schemas.js';
+import type {
+  CheckInBody,
+  IdentifyBody,
+  UpdateAttendanceBody,
+} from './attendance.schemas.js';
 import { Attendance } from './attendance.entity.js';
 
 export type AttendanceMember = {
@@ -102,6 +108,8 @@ export class AttendanceService {
     private readonly attendance: Repository<Attendance>,
     @InjectRepository(Event)
     private readonly events: Repository<Event>,
+    @InjectRepository(Device)
+    private readonly devices: Repository<Device>,
     private readonly config: ConfigService,
   ) {}
 
@@ -228,8 +236,76 @@ export class AttendanceService {
     return this.queryAttendance(eventId);
   }
 
+  async updateAttendance(
+    id: string,
+    input: UpdateAttendanceBody,
+  ): Promise<AttendanceLogView> {
+    const existing = await this.attendance.findOne({ where: { id } });
+    if (!existing) throw new NotFoundException('Attendance log not found.');
+
+    const nextEventId =
+      input.eventId !== undefined ? input.eventId : existing.eventId;
+    const nextDeviceId =
+      input.deviceId !== undefined ? input.deviceId : existing.deviceId;
+    const nextCheckedInAt =
+      input.checkedInAt !== undefined
+        ? new Date(input.checkedInAt)
+        : existing.checkedInAt;
+
+    if (nextDeviceId !== null) {
+      const deviceExists = await this.devices.exists({
+        where: { id: nextDeviceId },
+      });
+      if (!deviceExists) throw new NotFoundException('Device not found.');
+    }
+
+    let occurrenceDate: string | null = null;
+    if (nextEventId !== null) {
+      const event = await this.events.findOne({ where: { id: nextEventId } });
+      if (!event) throw new NotFoundException('Event not found.');
+      occurrenceDate = event.isRepeating
+        ? dateKeyOf(nextCheckedInAt)
+        : dateKeyOf(event.startsAt);
+    }
+
+    if (nextEventId !== null) {
+      const sameOccurrence = await this.attendance
+        .createQueryBuilder('a')
+        .where('a.id <> :id', { id })
+        .andWhere('a.memberId = :memberId', { memberId: existing.memberId })
+        .andWhere('a.eventId = :eventId', { eventId: nextEventId })
+        .andWhere('a.occurrenceDate = :occurrenceDate', { occurrenceDate })
+        .getExists();
+
+      if (sameOccurrence) {
+        throw new ConflictException(
+          'This member is already checked in for that event occurrence.',
+        );
+      }
+    }
+
+    await this.attendance.update(id, {
+      eventId: nextEventId,
+      deviceId: nextDeviceId,
+      occurrenceDate,
+      checkedInAt: nextCheckedInAt,
+    });
+
+    const rows = await this.queryAttendance(null, id);
+    const row = rows[0];
+    if (!row) throw new NotFoundException('Attendance log not found.');
+    return row;
+  }
+
+  async removeAttendance(id: string): Promise<void> {
+    const existing = await this.attendance.findOne({ where: { id } });
+    if (!existing) throw new NotFoundException('Attendance log not found.');
+    await this.attendance.delete({ id });
+  }
+
   private async queryAttendance(
     eventId: string | null,
+    attendanceId: string | null = null,
   ): Promise<AttendanceLogView[]> {
     const rows = (await this.attendance.query(
       `SELECT a."id",
@@ -249,8 +325,9 @@ export class AttendanceService {
        LEFT JOIN "devices" d ON d."id" = a."device_id"
        JOIN "members" m ON m."id" = a."member_id"
        WHERE ($1::uuid IS NULL OR a."event_id" = $1::uuid)
+         AND ($2::uuid IS NULL OR a."id" = $2::uuid)
        ORDER BY a."checked_in_at" DESC`,
-      [eventId],
+      [eventId, attendanceId],
     )) as AttendanceLogRow[];
 
     return rows.map((row) => ({

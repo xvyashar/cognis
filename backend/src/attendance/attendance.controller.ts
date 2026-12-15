@@ -1,9 +1,11 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   Param,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -16,8 +18,10 @@ import {
   attendanceEventIdSchema,
   checkInSchema,
   identifySchema,
+  updateAttendanceSchema,
   type CheckInBody,
   type IdentifyBody,
+  type UpdateAttendanceBody,
 } from './attendance.schemas.js';
 import {
   AttendanceService,
@@ -61,5 +65,23 @@ export class AttendanceController {
     @Param('id', { schema: attendanceEventIdSchema }) id: string,
   ): Promise<AttendanceLogView[]> {
     return this.attendance.eventAttendance(id);
+  }
+
+  @Patch('attendance/:id')
+  @Roles('admin')
+  update(
+    @Param('id', { schema: attendanceEventIdSchema }) id: string,
+    @Body({ schema: updateAttendanceSchema }) body: UpdateAttendanceBody,
+  ): Promise<AttendanceLogView> {
+    return this.attendance.updateAttendance(id, body);
+  }
+
+  @Delete('attendance/:id')
+  @Roles('admin')
+  @HttpCode(204)
+  remove(
+    @Param('id', { schema: attendanceEventIdSchema }) id: string,
+  ): Promise<void> {
+    return this.attendance.removeAttendance(id);
   }
 }

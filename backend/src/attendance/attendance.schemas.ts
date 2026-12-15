@@ -17,7 +17,22 @@ export const checkInSchema = z.object({
   eventId: z.uuid().nullish(),
 });
 
+export const updateAttendanceSchema = z
+  .object({
+    eventId: z.uuid().nullable().optional(),
+    deviceId: z.uuid().nullable().optional(),
+    checkedInAt: z.iso.datetime().optional(),
+  })
+  .refine(
+    (value) =>
+      value.eventId !== undefined ||
+      value.deviceId !== undefined ||
+      value.checkedInAt !== undefined,
+    { message: 'At least one field must be provided.' },
+  );
+
 export const attendanceEventIdSchema = z.uuid();
 
 export type IdentifyBody = z.infer<typeof identifySchema>;
 export type CheckInBody = z.infer<typeof checkInSchema>;
+export type UpdateAttendanceBody = z.infer<typeof updateAttendanceSchema>;

@@ -70,7 +70,7 @@ Check-in is a two-step flow, device-authenticated (`role: device`):
 1. `POST /attendance/identify` with `{ embedding, model }` finds the nearest active member by pgvector cosine similarity. A miss returns `{ matched: false, reason: 'no_match' }` with no member data. A hit returns the member and the eligible events whose occurrence is running at the current time — one-off events with `startsAt <= now <= endsAt`, repeating events whose weekly occurrence (on a `repeatDays` weekday, time window taken from `startsAt` to `endsAt`, starting on or after `startsAt`, server local time zone) covers now — and where `isOpen` is true or the member is in `event_members`; ordered by `startsAt`, each with `alreadyCheckedIn` for the current occurrence date.
 2. The kiosk selects the first event by default and lets the user pick another, then calls `POST /attendance` with `{ embedding, model, eventId }` (or no `eventId` when no event is eligible, which records an unattached row). The backend re-identifies the face (so the client cannot forge a member id), re-checks that an occurrence is running and the member is eligible, records the calling device from its JWT (`device_id`, `ON DELETE SET NULL`), and inserts idempotently (`unique (event_id, member_id, occurrence_date)`); a repeat scan in the same occurrence returns `already_checked_in` with the original time, while a later occurrence can check in again.
 
-The match threshold is `FACE_MATCH_THRESHOLD` (default `0.363`, configurable by env). `GET /attendance` and `GET /events/:id/attendance` (admin only) return report rows joined with member, event and device metadata (`deviceId`, `deviceName`); `event_id` is nullable, so a log with no event returns `eventId: null` / `eventName: "Not Attached"`. The admin Attendance Logs page filters and exports them as CSV client-side, including a "Not Attached" event tag. "Already checked in" is tracked per `(event_id, member_id)`: a repeating event still has one attendance row per member, not one per occurrence.
+The match threshold is `FACE_MATCH_THRESHOLD` (default `0.363`, configurable by env). `GET /attendance` and `GET /events/:id/attendance` (admin only) return report rows joined with member, event and device metadata (`deviceId`, `deviceName`); `event_id` is nullable, so a log with no event returns `eventId: null` / `eventName: "Not Attached"`. The admin Attendance Logs page filters and exports them as CSV client-side, including a "Not Attached" event tag, and lets the admin edit each log's event (attach or detach), device (or none) and check-in time through `PATCH /attendance/:id` (admin only), and delete logs through `DELETE /attendance/:id` (admin only). "Already checked in" is tracked per `(event_id, member_id)`: a repeating event still has one attendance row per member, not one per occurrence.
 
 ## Proposed stack
 
@@ -173,6 +173,8 @@ PATCH  /events/:id
 POST   /attendance/identify         { embedding, model } -> match, score and eligible events
 POST   /attendance                  { embedding, model, eventId } -> idempotent check-in
 GET    /attendance                  admin-only list of check-in logs
+PATCH  /attendance/:id              admin-only edit of event, device and check-in time
+DELETE /attendance/:id              admin-only delete of a log
 GET    /events/:id/attendance       admin-only report rows for an event
 GET    /events/:id/attendance.csv   export (not implemented; the admin page exports filtered rows client-side)
 
