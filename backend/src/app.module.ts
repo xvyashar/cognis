@@ -8,6 +8,7 @@ import { AuthorizationModule } from './authorization/authorization.module.js';
 import { validateEnv } from './config/env.js';
 import { DatabaseModule } from './database/database.module.js';
 import { DevicesModule } from './devices/devices.module.js';
+import { EventsModule } from './events/events.module.js';
 import { MembersModule } from './members/members.module.js';
 
 @Module({
@@ -22,6 +23,7 @@ import { MembersModule } from './members/members.module.js';
     AdminModule,
     DevicesModule,
     MembersModule,
+    EventsModule,
     AuthModule,
   ],
   controllers: [AppController],

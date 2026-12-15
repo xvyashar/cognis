@@ -4,6 +4,7 @@ import { TypeOrmModule, type TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { InitialAuth1795737600000 } from './migrations/1795737600000-initial-auth.js';
 import { Members1795737601000 } from './migrations/1795737601000-members.js';
 import { FaceEmbeddings1795737602000 } from './migrations/1795737602000-face-embeddings.js';
+import { Events1795737603000 } from './migrations/1795737603000-events.js';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { FaceEmbeddings1795737602000 } from './migrations/1795737602000-face-emb
           InitialAuth1795737600000,
           Members1795737601000,
           FaceEmbeddings1795737602000,
+          Events1795737603000,
         ],
       }),
     }),

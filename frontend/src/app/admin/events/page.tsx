@@ -8,7 +8,8 @@ import {
   type FormEvent,
 } from "react";
 
-import { createId } from "@/lib/id";
+import { apiRequest } from "@/lib/api";
+import { readSession } from "@/lib/auth/session";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import {
   CalendarIcon,
@@ -20,12 +21,13 @@ import {
   XIcon,
 } from "../_components/icons";
 import { RowActions } from "../_components/row-actions";
-import { mockEvents, type AdminEvent } from "../_data/events";
-import { mockMembers } from "../_data/members";
+import type { AdminEvent } from "../_data/events";
+import type { Member } from "../_data/members";
 import {
   formatDatePart,
   formatFullDate,
   formatTimeRange,
+  fromLocalDateTimeValue,
   hours,
   isoWeekdays,
   longMonths,
@@ -33,10 +35,38 @@ import {
   pad,
   parseDateTime,
   toDateTimeValue,
+  toLocalDateTimeValue,
   weekdayOf,
 } from "../_lib/datetime";
 
-const activeMembers = mockMembers.filter((member) => member.isActive);
+type ApiEvent = Omit<AdminEvent, "startsAt" | "endsAt"> & {
+  startsAt: string;
+  endsAt: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+function adminToken() {
+  return readSession("admin")?.accessToken ?? null;
+}
+
+function messageOf(cause: unknown, fallback: string) {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
+function toEventRow(event: ApiEvent): AdminEvent {
+  return {
+    id: event.id,
+    name: event.name,
+    description: event.description,
+    memberIds: event.memberIds,
+    isOpen: event.isOpen,
+    startsAt: toLocalDateTimeValue(event.startsAt),
+    endsAt: toLocalDateTimeValue(event.endsAt),
+    isRepeating: event.isRepeating,
+    repeatDays: event.repeatDays,
+  };
+}
 
 const fieldClass =
   "w-full rounded-md border border-line bg-background px-3 py-2 text-sm text-foreground transition-colors placeholder:text-muted focus:border-muted focus:outline-none";
@@ -137,7 +167,13 @@ function memberSummary(event: AdminEvent) {
 }
 
 export default function EventsPage() {
-  const [events, setEvents] = useState(mockEvents);
+  const [events, setEvents] = useState<AdminEvent[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [actionError, setActionError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [query, setQuery] = useState("");
   const [form, setForm] = useState<EventForm>(createEmptyForm);
   const [formError, setFormError] = useState("");
@@ -148,6 +184,41 @@ export default function EventsPage() {
   const [viewMonth, setViewMonth] = useState(initialMonth);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const token = adminToken();
+    if (!token) return;
+
+    let active = true;
+
+    Promise.all([
+      apiRequest<ApiEvent[]>("/events", { token }),
+      apiRequest<Member[]>("/members", { token }),
+    ])
+      .then(([eventList, memberList]) => {
+        if (!active) return;
+        setEvents(eventList.map(toEventRow));
+        setMembers(memberList);
+        setLoadError("");
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setLoadError(messageOf(cause, "Could not load events."));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
+  const activeMembers = useMemo(
+    () => members.filter((member) => member.isActive),
+    [members],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -169,7 +240,7 @@ export default function EventsPage() {
         value.toLowerCase().includes(q),
       ),
     );
-  }, [pickerQuery]);
+  }, [activeMembers, pickerQuery]);
 
   const selectedDateTime = parseDateTime(form.startsAt);
   const selectedEndDateTime = parseDateTime(form.endsAt);
@@ -215,34 +286,71 @@ export default function EventsPage() {
       document.removeEventListener("pointerdown", handlePointerDown);
   }, [isPickerOpen]);
 
-  function removeEvent(id: string) {
-    setEvents((current) => current.filter((event) => event.id !== id));
-  }
-
-  function toggleOpen(id: string) {
+  function mergeEvent(updated: ApiEvent) {
+    const row = toEventRow(updated);
     setEvents((current) =>
-      current.map((event) =>
-        event.id === id ? { ...event, isOpen: !event.isOpen } : event,
-      ),
+      current.map((event) => (event.id === row.id ? row : event)),
     );
   }
 
-  function toggleRepeating(id: string) {
-    setEvents((current) =>
-      current.map((event) => {
-        if (event.id !== id) return event;
-        if (event.isRepeating) return { ...event, isRepeating: false };
+  async function removeEvent(id: string) {
+    const token = adminToken();
+    if (!token) return;
 
-        return {
-          ...event,
-          isRepeating: true,
-          repeatDays:
-            event.repeatDays.length > 0
-              ? event.repeatDays
-              : [isoWeekdayOf(event.startsAt) ?? 1],
-        };
-      }),
-    );
+    setActionError("");
+
+    try {
+      await apiRequest<void>(`/events/${id}`, { method: "DELETE", token });
+      setEvents((current) => current.filter((event) => event.id !== id));
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not delete the event."));
+    }
+  }
+
+  async function toggleOpen(event: AdminEvent) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      mergeEvent(
+        await apiRequest<ApiEvent>(`/events/${event.id}`, {
+          method: "PATCH",
+          token,
+          body: { isOpen: !event.isOpen },
+        }),
+      );
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not change the event status."));
+    }
+  }
+
+  async function toggleRepeating(event: AdminEvent) {
+    const token = adminToken();
+    if (!token) return;
+
+    setActionError("");
+
+    try {
+      mergeEvent(
+        await apiRequest<ApiEvent>(`/events/${event.id}`, {
+          method: "PATCH",
+          token,
+          body: event.isRepeating
+            ? { isRepeating: false }
+            : {
+                isRepeating: true,
+                repeatDays:
+                  event.repeatDays.length > 0
+                    ? event.repeatDays
+                    : [isoWeekdayOf(event.startsAt) ?? 1],
+              },
+        }),
+      );
+    } catch (cause) {
+      setActionError(messageOf(cause, "Could not change the repeat status."));
+    }
   }
 
   function openAddDialog() {
@@ -415,8 +523,12 @@ export default function EventsPage() {
     setViewMonth({ year, month });
   }
 
-  function submitEvent(event: FormEvent<HTMLFormElement>) {
+  async function submitEvent(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
+
+    const token = adminToken();
+    if (!token) return;
 
     const name = form.name.trim();
     if (!name) {
@@ -447,26 +559,45 @@ export default function EventsPage() {
     const values = {
       name,
       description: form.description.trim(),
-      startsAt: form.startsAt,
-      endsAt: form.endsAt,
+      startsAt: fromLocalDateTimeValue(form.startsAt),
+      endsAt: fromLocalDateTimeValue(form.endsAt),
       isOpen: form.isOpen,
       memberIds: form.memberIds,
       isRepeating: form.isRepeating,
       repeatDays: [...form.repeatDays].sort((a, b) => a - b),
     };
 
-    if (editingId) {
-      setEvents((current) =>
-        current.map((event) =>
-          event.id === editingId ? { ...event, ...values } : event,
-        ),
-      );
-    } else {
-      setEvents((current) => [{ id: createId(), ...values }, ...current]);
-    }
+    setSubmitting(true);
+    setFormError("");
 
-    setQuery("");
-    dialogRef.current?.close();
+    try {
+      if (editingId) {
+        mergeEvent(
+          await apiRequest<ApiEvent>(`/events/${editingId}`, {
+            method: "PATCH",
+            token,
+            body: values,
+          }),
+        );
+      } else {
+        const created = await apiRequest<ApiEvent>("/events", {
+          method: "POST",
+          token,
+          body: values,
+        });
+        const row = toEventRow(created);
+        setEvents((current) =>
+          [...current, row].sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
+        );
+      }
+
+      setQuery("");
+      dialogRef.current?.close();
+    } catch (cause) {
+      setFormError(messageOf(cause, "Could not save the event."));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -505,7 +636,27 @@ export default function EventsPage() {
         </p>
       </div>
 
-      {events.length === 0 ? (
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+          <p className="text-xs text-danger">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setReloadKey((key) => key + 1);
+            }}
+            className="rounded-md border border-line px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {actionError && <p className="text-xs text-danger">{actionError}</p>}
+
+      {loading ? (
+        <p className="py-12 text-center text-sm text-muted">Loading events…</p>
+      ) : events.length === 0 ? (
         <p className="py-12 text-center text-sm text-muted">
           No events yet. Add your first event to get started.
         </p>
@@ -548,7 +699,7 @@ export default function EventsPage() {
                     <td className="py-4 pr-4">
                       <Switch
                         checked={event.isOpen}
-                        onChange={() => toggleOpen(event.id)}
+                        onChange={() => void toggleOpen(event)}
                         label={event.isOpen ? "Open" : "Restricted"}
                         ariaLabel={`Toggle ${event.name} open status`}
                       />
@@ -556,7 +707,7 @@ export default function EventsPage() {
                     <td className="py-4 pr-4">
                       <Switch
                         checked={event.isRepeating}
-                        onChange={() => toggleRepeating(event.id)}
+                        onChange={() => void toggleRepeating(event)}
                         label={event.isRepeating ? "Weekly" : "One-off"}
                         ariaLabel={`Toggle ${event.name} repeat status`}
                       />
@@ -604,13 +755,13 @@ export default function EventsPage() {
                 <div className="mt-3 flex flex-wrap items-center gap-4">
                   <Switch
                     checked={event.isOpen}
-                    onChange={() => toggleOpen(event.id)}
+                    onChange={() => void toggleOpen(event)}
                     label={event.isOpen ? "Open" : "Restricted"}
                     ariaLabel={`Toggle ${event.name} open status`}
                   />
                   <Switch
                     checked={event.isRepeating}
-                    onChange={() => toggleRepeating(event.id)}
+                    onChange={() => void toggleRepeating(event)}
                     label={event.isRepeating ? "Weekly" : "One-off"}
                     ariaLabel={`Toggle ${event.name} repeat status`}
                   />
@@ -976,9 +1127,14 @@ export default function EventsPage() {
             </button>
             <button
               type="submit"
-              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground"
+              disabled={submitting}
+              className="rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:opacity-60"
             >
-              {editingId ? "Save changes" : "Add event"}
+              {submitting
+                ? "Saving…"
+                : editingId
+                  ? "Save changes"
+                  : "Add event"}
             </button>
           </div>
         </form>
@@ -991,7 +1147,7 @@ export default function EventsPage() {
         confirmLabel="Delete event"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete) removeEvent(pendingDelete.id);
+          if (pendingDelete) void removeEvent(pendingDelete.id);
           setPendingDelete(null);
         }}
       />

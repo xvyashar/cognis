@@ -98,6 +98,25 @@ export function toDateTimeValue({ year, month, day, time }: DateTimeParts) {
   return `${formatDatePart(year, month, day)}T${time}`;
 }
 
+/** Converts an API ISO timestamp to the local `YYYY-MM-DDTHH:mm` form value. */
+export function toLocalDateTimeValue(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+
+  return toDateTimeValue({
+    year: date.getFullYear(),
+    month: date.getMonth() + 1,
+    day: date.getDate(),
+    time: `${pad(date.getHours())}:${pad(date.getMinutes())}`,
+  });
+}
+
+/** Converts a local `YYYY-MM-DDTHH:mm` form value to an ISO timestamp. */
+export function fromLocalDateTimeValue(value: string) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
+
 export function formatDateTime(value: string) {
   const parts = parseDateTime(value);
   if (!parts) return value;
