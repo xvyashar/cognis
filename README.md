@@ -53,6 +53,7 @@ docker compose build backend    # rebuild a single image
 | `ADMIN_USERNAME`          | backend  | `admin`                 | Username of the single admin account                 |
 | `ADMIN_PASSWORD`          | backend  | — (required)            | Admin password, applied at every startup             |
 | `CORS_ORIGINS`            | backend  | `http://localhost:3001,http://127.0.0.1:3001` | Comma-separated browser origins allowed to call the API |
+| `FACE_MATCH_THRESHOLD`    | backend  | `0.363`                 | Minimum cosine similarity for a check-in face match        |
 
 `NEXT_PUBLIC_API_URL` is inlined into the client bundle during `npm run build`, so changing it needs a rebuild:
 

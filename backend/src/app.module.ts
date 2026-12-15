@@ -7,6 +7,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { AuthorizationModule } from './authorization/authorization.module.js';
 import { validateEnv } from './config/env.js';
 import { DatabaseModule } from './database/database.module.js';
+import { AttendanceModule } from './attendance/attendance.module.js';
 import { DevicesModule } from './devices/devices.module.js';
 import { EventsModule } from './events/events.module.js';
 import { MembersModule } from './members/members.module.js';
@@ -24,6 +25,7 @@ import { MembersModule } from './members/members.module.js';
     DevicesModule,
     MembersModule,
     EventsModule,
+    AttendanceModule,
     AuthModule,
   ],
   controllers: [AppController],

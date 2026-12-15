@@ -1,49 +1,54 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
+import { apiRequest } from "@/lib/api";
+import { readSession } from "@/lib/auth/session";
 import { DateTimePicker } from "../_components/date-time-picker";
 import { DownloadIcon } from "../_components/icons";
-import {
-  mockAttendanceLogs,
-  type AttendanceLog,
-} from "../_data/attendance-logs";
-import { mockEvents } from "../_data/events";
-import { mockMembers, type Member } from "../_data/members";
 import {
   formatDateTime,
   parseDateTime,
   toDateTimeValue,
+  toLocalDateTimeValue,
 } from "../_lib/datetime";
 
 const NOT_ATTACHED = "not-attached";
-const ONLY_ATTACHED = "only-attached";
 
-const eventById = new Map(mockEvents.map((event) => [event.id, event]));
+type ApiAttendance = {
+  id: string;
+  eventId: string | null;
+  eventName: string;
+  memberId: string;
+  memberName: string;
+  memberIdentifier: string;
+  memberEmail: string;
+  checkedInAt: string;
+  similarityScore: number;
+  source: string;
+};
 
-const memberById = new Map(mockMembers.map((member) => [member.id, member]));
+type ApiEvent = {
+  id: string;
+  name: string;
+};
 
-const filterTags = [
-  ...mockEvents.map((event) => ({ id: event.id, name: event.name })),
-  { id: ONLY_ATTACHED, name: "Only Attached" },
-  { id: NOT_ATTACHED, name: "Not Attached" },
-];
+type AttendanceLog = Omit<ApiAttendance, "checkedInAt"> & {
+  checkedInAt: string;
+};
 
-const logs = [...mockAttendanceLogs].sort(
-  (a, b) =>
-    b.checkedInAt.localeCompare(a.checkedInAt) ||
-    b.id.localeCompare(a.id, "en", { numeric: true }),
-);
+function adminToken() {
+  return readSession("admin")?.accessToken ?? null;
+}
+
+function messageOf(cause: unknown, fallback: string) {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
 
 /** Normalises a timestamp to the minute precision used by the date filters. */
 function minuteValue(value: string) {
   const parts = parseDateTime(value);
   return parts ? toDateTimeValue(parts) : null;
-}
-
-function eventName(log: AttendanceLog) {
-  if (!log.eventId) return null;
-  return eventById.get(log.eventId)?.name ?? "Unknown event";
 }
 
 /**
@@ -56,33 +61,70 @@ function csvCell(value: string) {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-function matchesQuery(member: Member | undefined, query: string) {
-  if (!member) return false;
-
-  return [member.fullName, member.identifier, member.email].some((value) =>
-    value.toLowerCase().includes(query),
-  );
-}
-
 export default function AttendanceLogsPage() {
+  const [logs, setLogs] = useState<AttendanceLog[]>([]);
+  const [events, setEvents] = useState<ApiEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
 
+  useEffect(() => {
+    const token = adminToken();
+    if (!token) return;
+
+    let active = true;
+
+    Promise.all([
+      apiRequest<ApiAttendance[]>("/attendance", { token }),
+      apiRequest<ApiEvent[]>("/events", { token }),
+    ])
+      .then(([attendanceRows, eventList]) => {
+        if (!active) return;
+        setLogs(
+          attendanceRows.map((row) => ({
+            ...row,
+            checkedInAt: toLocalDateTimeValue(row.checkedInAt),
+          })),
+        );
+        setEvents(eventList.map((event) => ({ id: event.id, name: event.name })));
+        setLoadError("");
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setLoadError(messageOf(cause, "Could not load attendance logs."));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
 
     return logs.filter((log) => {
-      if (q && !matchesQuery(memberById.get(log.memberId), q)) return false;
+      if (
+        q &&
+        ![log.memberName, log.memberIdentifier, log.memberEmail].some(
+          (value) => value.toLowerCase().includes(q),
+        )
+      ) {
+        return false;
+      }
 
-      if (selectedTags.length > 0) {
-        const matchesTag =
-          (log.eventId !== null && selectedTags.includes(log.eventId)) ||
-          (log.eventId === null && selectedTags.includes(NOT_ATTACHED)) ||
-          (log.eventId !== null && selectedTags.includes(ONLY_ATTACHED));
-
-        if (!matchesTag) return false;
+      if (
+        selectedTags.length > 0 &&
+        !selectedTags.includes(log.eventId ?? NOT_ATTACHED)
+      ) {
+        return false;
       }
 
       const checkedInAt = minuteValue(log.checkedInAt);
@@ -91,7 +133,7 @@ export default function AttendanceLogsPage() {
 
       return true;
     });
-  }, [from, query, selectedTags, to]);
+  }, [from, logs, query, selectedTags, to]);
 
   const hasFilters =
     query.trim() !== "" || selectedTags.length > 0 || from !== "" || to !== "";
@@ -115,17 +157,13 @@ export default function AttendanceLogsPage() {
     if (filtered.length === 0) return;
 
     const header = ["Member", "Identifier", "Email", "Event", "Checked in"];
-    const rows = filtered.map((log) => {
-      const member = memberById.get(log.memberId);
-
-      return [
-        member?.fullName ?? "",
-        member?.identifier ?? "",
-        member?.email ?? "",
-        eventName(log) ?? "Not Attached",
-        formatDateTime(log.checkedInAt),
-      ];
-    });
+    const rows = filtered.map((log) => [
+      log.memberName,
+      log.memberIdentifier,
+      log.memberEmail,
+      log.eventName,
+      formatDateTime(log.checkedInAt),
+    ]);
 
     const csv = [header, ...rows]
       .map((row) => row.map(csvCell).join(","))
@@ -184,7 +222,10 @@ export default function AttendanceLogsPage() {
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {filterTags.map((tag) => {
+          {[
+            ...events.map((event) => ({ id: event.id, name: event.name })),
+            { id: NOT_ATTACHED, name: "Not Attached" },
+          ].map((tag) => {
             const selected = selectedTags.includes(tag.id);
 
             return (
@@ -245,7 +286,31 @@ export default function AttendanceLogsPage() {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+          <p className="text-xs text-danger">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              setReloadKey((key) => key + 1);
+            }}
+            className="rounded-md border border-line px-2.5 py-1 text-xs text-muted transition-colors hover:bg-surface-hover hover:text-foreground"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <p className="py-12 text-center text-sm text-muted">
+          Loading attendance logs…
+        </p>
+      ) : logs.length === 0 ? (
+        <p className="py-12 text-center text-sm text-muted">
+          No check-ins yet. Checked-in members will appear here.
+        </p>
+      ) : filtered.length === 0 ? (
         <p className="py-12 text-center text-sm text-muted">
           No logs match the current filters.
         </p>
@@ -261,69 +326,47 @@ export default function AttendanceLogsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((log) => {
-                  const member = memberById.get(log.memberId);
-                  const name = eventName(log);
-
-                  return (
-                    <tr
-                      key={log.id}
-                      className="border-b border-line/60 transition-colors last:border-0 hover:bg-surface-hover/40"
-                    >
-                      <td className="py-4 pr-4">
-                        <p className="font-medium">
-                          {member?.fullName ?? "Unknown member"}
+                {filtered.map((log) => (
+                  <tr
+                    key={log.id}
+                    className="border-b border-line/60 transition-colors last:border-0 hover:bg-surface-hover/40"
+                  >
+                    <td className="py-4 pr-4">
+                      <p className="font-medium">{log.memberName}</p>
+                      {log.memberIdentifier && (
+                        <p className="mt-0.5 text-xs text-muted">
+                          {log.memberIdentifier}
                         </p>
-                        {member && (
-                          <p className="mt-0.5 text-xs text-muted">
-                            {member.identifier}
-                          </p>
-                        )}
-                      </td>
-                      <td className="py-4 pr-4">
-                        {name ? (
-                          <span>{name}</span>
-                        ) : (
-                          <span className="text-muted">Not Attached</span>
-                        )}
-                      </td>
-                      <td className="py-4 tabular-nums">
-                        {formatDateTime(log.checkedInAt)}
-                      </td>
-                    </tr>
-                  );
-                })}
+                      )}
+                    </td>
+                    <td className="py-4 pr-4">{log.eventName}</td>
+                    <td className="py-4 tabular-nums">
+                      {formatDateTime(log.checkedInAt)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
 
           <ul className="flex flex-col gap-3 lg:hidden">
-            {filtered.map((log) => {
-              const member = memberById.get(log.memberId);
-              const name = eventName(log);
-
-              return (
-                <li
-                  key={log.id}
-                  className="rounded-lg border border-line bg-surface p-4"
-                >
-                  <p className="truncate font-medium">
-                    {member?.fullName ?? "Unknown member"}
+            {filtered.map((log) => (
+              <li
+                key={log.id}
+                className="rounded-lg border border-line bg-surface p-4"
+              >
+                <p className="truncate font-medium">{log.memberName}</p>
+                {log.memberIdentifier && (
+                  <p className="mt-0.5 truncate text-xs text-muted">
+                    {log.memberIdentifier}
                   </p>
-                  {member && (
-                    <p className="mt-0.5 truncate text-xs text-muted">
-                      {member.identifier}
-                    </p>
-                  )}
-                  <p className="mt-1 text-xs text-muted">
-                    {name ?? "Not Attached"}
-                  </p>
-                  <p className="mt-2 text-xs tabular-nums text-muted">
-                    {formatDateTime(log.checkedInAt)}
-                  </p>
-                </li>
-              );
-            })}
+                )}
+                <p className="mt-1 text-xs text-muted">{log.eventName}</p>
+                <p className="mt-2 text-xs tabular-nums text-muted">
+                  {formatDateTime(log.checkedInAt)}
+                </p>
+              </li>
+            ))}
           </ul>
         </>
       )}

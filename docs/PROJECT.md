@@ -2,7 +2,7 @@
 
 Cognis is a simple face-recognition based attendance system. Members enroll a face once; at an event they stand in front of a camera, the app recognizes them and records attendance. Admins manage members, events and attendance reports.
 
-Status: auth backend and devices/members/events CRUD implemented (Postgres + pgvector, migrations, admin/device JWT login); the frontend admin shell has Devices, Members and Events pages wired to the API, while Attendance is still a mock-data UI. Face enrollment (capture/upload → validation → embedding) runs in the Add/Edit Member dialog and the embedding is stored in `face_embeddings` through the admin API. This document is the intended design, not a description of implemented features unless noted.
+Status: auth backend and devices/members/events CRUD, face enrollment, two-step check-in and attendance reporting implemented (Postgres + pgvector, migrations, admin/device JWT login); the frontend admin shell has Devices, Members, Events and Attendance Logs pages wired to the API, and `/check-in` runs the device kiosk flow. Face enrollment (capture/upload → validation → embedding) runs in the Add/Edit Member dialog and the embedding is stored in `face_embeddings` through the admin API. This document is the intended design, not a description of implemented features unless noted.
 
 ## Product requirements
 
@@ -62,6 +62,15 @@ Two kinds of principals, both authorised with JWTs signed by the backend:
 - Access tokens carry `sub` and `role`; the guard rejects a missing/invalid/expired token with 401 and the role guard rejects a wrong role with 403. Device access tokens are short-lived (`DEVICE_JWT_TTL_SECONDS`) and are exchanged from the long-lived device token.
 - Password hashes use Node's built-in scrypt (no native dependency). The comparison is constant-time and an unknown username still pays the hashing cost.
 - The frontend keeps the JWT in `localStorage` under a per-role key and checks it with `GET /auth/me`; the API remains the real boundary, the client guard only redirects.
+
+## Check-in flow (implemented)
+
+Check-in is a two-step flow, device-authenticated (`role: device`):
+
+1. `POST /attendance/identify` with `{ embedding, model }` finds the nearest active member by pgvector cosine similarity. A miss returns `{ matched: false, reason: 'no_match' }` with no member data. A hit returns the member and the eligible events whose occurrence is running at the current time — one-off events with `startsAt <= now <= endsAt`, repeating events whose weekly occurrence (on a `repeatDays` weekday, time window taken from `startsAt` to `endsAt`, starting on or after `startsAt`, server local time zone) covers now — and where `isOpen` is true or the member is in `event_members`; ordered by `startsAt`, each with `alreadyCheckedIn` for the current occurrence date.
+2. The kiosk selects the first event by default and lets the user pick another, then calls `POST /attendance` with `{ embedding, model, eventId }`. The backend re-identifies the face (so the client cannot forge a member id), re-checks that an occurrence is running and the member is eligible, and inserts idempotently (`unique (event_id, member_id, occurrence_date)`); a repeat scan in the same occurrence returns `already_checked_in` with the original time, while a later occurrence can check in again.
+
+The match threshold is `FACE_MATCH_THRESHOLD` (default `0.363`, configurable by env). `GET /attendance` and `GET /events/:id/attendance` (admin only) return report rows joined with member and event metadata; `event_id` is nullable, so a log with no event returns `eventId: null` / `eventName: "Not Attached"`. The admin Attendance Logs page filters and exports them as CSV client-side, including a "Not Attached" event tag. "Already checked in" is tracked per `(event_id, member_id)`: a repeating event still has one attendance row per member, not one per occurrence.
 
 ## Proposed stack
 
@@ -161,10 +170,11 @@ GET    /events                      filter by status/date
 GET    /events/:id
 PATCH  /events/:id
 
-POST   /attendance/identify         { embedding, eventId } -> match or no-match
-POST   /attendance                  confirm check-in (optional two-step flow)
-GET    /events/:id/attendance       report rows for an event
-GET    /events/:id/attendance.csv   export
+POST   /attendance/identify         { embedding, model } -> match, score and eligible events
+POST   /attendance                  { embedding, model, eventId } -> idempotent check-in
+GET    /attendance                  admin-only list of check-in logs
+GET    /events/:id/attendance       admin-only report rows for an event
+GET    /events/:id/attendance.csv   export (not implemented; the admin page exports filtered rows client-side)
 
 GET    /health                      readiness/liveness
 ```

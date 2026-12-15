@@ -24,6 +24,7 @@ export const envSchema = z.object({
   CORS_ORIGINS: z
     .string()
     .default('http://localhost:3001,http://127.0.0.1:3001'),
+  FACE_MATCH_THRESHOLD: z.coerce.number().min(-1).max(1).default(0.363),
 });
 
 export type Env = z.infer<typeof envSchema>;

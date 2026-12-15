@@ -1,0 +1,391 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectRepository } from '@nestjs/typeorm';
+import { In, type Repository } from 'typeorm';
+import { Event } from '../events/event.entity.js';
+import type { CheckInBody, IdentifyBody } from './attendance.schemas.js';
+import { Attendance } from './attendance.entity.js';
+
+export type AttendanceMember = {
+  id: string;
+  fullName: string;
+  identifier: string;
+};
+
+export type EligibleEvent = {
+  id: string;
+  name: string;
+  startsAt: string;
+  endsAt: string;
+  isRepeating: boolean;
+  repeatDays: number[];
+  alreadyCheckedIn: boolean;
+};
+
+export type IdentifyResult =
+  | { matched: false; reason: 'no_match' }
+  | {
+      matched: true;
+      member: AttendanceMember;
+      score: number;
+      events: EligibleEvent[];
+    };
+
+export type CheckInResult = {
+  status: 'checked_in' | 'already_checked_in';
+  member: AttendanceMember;
+  event: { id: string; name: string } | null;
+  checkedInAt: string;
+  score: number;
+};
+
+export type AttendanceLogView = {
+  id: string;
+  eventId: string | null;
+  eventName: string;
+  memberId: string;
+  memberName: string;
+  memberIdentifier: string;
+  memberEmail: string;
+  checkedInAt: string;
+  similarityScore: number;
+  source: string;
+};
+
+type MatchRow = {
+  embeddingId: string;
+  memberId: string;
+  fullName: string;
+  identifier: string | null;
+  score: number;
+};
+
+type InsertRow = {
+  id: string;
+  checkedInAt: Date;
+};
+
+type EventOccurrence = {
+  start: Date;
+  end: Date;
+  dateKey: string;
+};
+
+type AttendanceLogRow = {
+  id: string;
+  eventId: string | null;
+  eventName: string | null;
+  memberId: string;
+  memberName: string;
+  memberIdentifier: string | null;
+  memberEmail: string | null;
+  checkedInAt: Date;
+  similarityScore: number;
+  source: string;
+};
+
+@Injectable()
+export class AttendanceService {
+  constructor(
+    @InjectRepository(Attendance)
+    private readonly attendance: Repository<Attendance>,
+    @InjectRepository(Event)
+    private readonly events: Repository<Event>,
+    private readonly config: ConfigService,
+  ) {}
+
+  async identify(input: IdentifyBody): Promise<IdentifyResult> {
+    const match = await this.findMatch(input);
+    if (!match) return { matched: false, reason: 'no_match' };
+
+    return {
+      matched: true,
+      member: toMember(match),
+      score: match.score,
+      events: await this.eligibleEvents(match.memberId),
+    };
+  }
+
+  async checkIn(input: CheckInBody): Promise<CheckInResult> {
+    const match = await this.findMatch(input);
+    if (!match) {
+      throw new UnprocessableEntityException(
+        'The face did not match any active member.',
+      );
+    }
+
+    if (!input.eventId) return this.checkInWithoutEvent(match);
+
+    const event = await this.events.findOne({
+      where: { id: input.eventId },
+      relations: { members: true },
+    });
+    if (!event) throw new NotFoundException('Event not found.');
+
+    const now = new Date();
+    const occurrence = currentOccurrence(event, now);
+    if (!occurrence) {
+      throw new BadRequestException('This event is not running right now.');
+    }
+    if (!isMemberAllowed(event, match.memberId)) {
+      throw new ForbiddenException(
+        'This member is not allowed to attend this event.',
+      );
+    }
+
+    const inserted = (await this.attendance.query(
+      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date")
+       VALUES ($1, $2, $3, $4, 'face', $5)
+       ON CONFLICT ("event_id", "member_id", "occurrence_date") DO NOTHING
+       RETURNING "id", "checked_in_at" AS "checkedInAt"`,
+      [
+        event.id,
+        match.memberId,
+        match.score,
+        match.embeddingId,
+        occurrence.dateKey,
+      ],
+    )) as InsertRow[];
+
+    let status: CheckInResult['status'];
+    let checkedInAt: Date;
+
+    if (inserted.length > 0) {
+      status = 'checked_in';
+      checkedInAt = inserted[0].checkedInAt;
+    } else {
+      const existing = await this.attendance.findOne({
+        where: {
+          eventId: event.id,
+          memberId: match.memberId,
+          occurrenceDate: occurrence.dateKey,
+        },
+      });
+      if (!existing) {
+        throw new InternalServerErrorException(
+          'Could not record the attendance.',
+        );
+      }
+      status = 'already_checked_in';
+      checkedInAt = existing.checkedInAt;
+    }
+
+    return {
+      status,
+      member: toMember(match),
+      event: { id: event.id, name: event.name },
+      checkedInAt: new Date(checkedInAt).toISOString(),
+      score: match.score,
+    };
+  }
+
+  private async checkInWithoutEvent(match: MatchRow): Promise<CheckInResult> {
+    const inserted = (await this.attendance.query(
+      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date")
+       VALUES (NULL, $1, $2, $3, 'face', NULL)
+       RETURNING "id", "checked_in_at" AS "checkedInAt"`,
+      [match.memberId, match.score, match.embeddingId],
+    )) as InsertRow[];
+
+    const checkedInAt = inserted[0]?.checkedInAt;
+    if (!checkedInAt) {
+      throw new InternalServerErrorException(
+        'Could not record the attendance.',
+      );
+    }
+
+    return {
+      status: 'checked_in',
+      member: toMember(match),
+      event: null,
+      checkedInAt: new Date(checkedInAt).toISOString(),
+      score: match.score,
+    };
+  }
+
+  async listAttendance(): Promise<AttendanceLogView[]> {
+    return this.queryAttendance(null);
+  }
+
+  async eventAttendance(eventId: string): Promise<AttendanceLogView[]> {
+    const exists = await this.events.exists({ where: { id: eventId } });
+    if (!exists) throw new NotFoundException('Event not found.');
+    return this.queryAttendance(eventId);
+  }
+
+  private async queryAttendance(
+    eventId: string | null,
+  ): Promise<AttendanceLogView[]> {
+    const rows = (await this.attendance.query(
+      `SELECT a."id",
+              a."event_id" AS "eventId",
+              e."name" AS "eventName",
+              a."member_id" AS "memberId",
+              m."full_name" AS "memberName",
+              m."identifier" AS "memberIdentifier",
+              m."email" AS "memberEmail",
+              a."checked_in_at" AS "checkedInAt",
+              a."similarity_score" AS "similarityScore",
+              a."source"
+       FROM "attendance" a
+       LEFT JOIN "events" e ON e."id" = a."event_id"
+       JOIN "members" m ON m."id" = a."member_id"
+       WHERE ($1::uuid IS NULL OR a."event_id" = $1::uuid)
+       ORDER BY a."checked_in_at" DESC`,
+      [eventId],
+    )) as AttendanceLogRow[];
+
+    return rows.map((row) => ({
+      id: row.id,
+      eventId: row.eventId,
+      eventName: row.eventName ?? 'Not Attached',
+      memberId: row.memberId,
+      memberName: row.memberName,
+      memberIdentifier: row.memberIdentifier ?? '',
+      memberEmail: row.memberEmail ?? '',
+      checkedInAt: new Date(row.checkedInAt).toISOString(),
+      similarityScore: row.similarityScore,
+      source: row.source,
+    }));
+  }
+
+  private async findMatch(input: {
+    embedding: number[];
+    model: string;
+  }): Promise<MatchRow | null> {
+    const vector = `[${input.embedding.join(',')}]`;
+    const rows = (await this.attendance.query(
+      `SELECT fe."id" AS "embeddingId",
+              fe."member_id" AS "memberId",
+              m."full_name" AS "fullName",
+              m."identifier" AS "identifier",
+              (1 - (fe."embedding" <=> $1::vector))::float8 AS "score"
+       FROM "face_embeddings" fe
+       JOIN "members" m ON m."id" = fe."member_id"
+       WHERE m."is_active" = true AND fe."model" = $2
+       ORDER BY fe."embedding" <=> $1::vector
+       LIMIT 1`,
+      [vector, input.model],
+    )) as MatchRow[];
+
+    const best = rows[0];
+    if (!best) return null;
+
+    const threshold = this.config.getOrThrow<number>('FACE_MATCH_THRESHOLD');
+    if (best.score < threshold) return null;
+
+    return best;
+  }
+
+  private async eligibleEvents(memberId: string): Promise<EligibleEvent[]> {
+    const events = await this.events.find({
+      relations: { members: true },
+      order: { startsAt: 'ASC' },
+    });
+    const now = new Date();
+    const eligible: { event: Event; dateKey: string }[] = [];
+
+    for (const event of events) {
+      const occurrence = currentOccurrence(event, now);
+      if (occurrence && isMemberAllowed(event, memberId)) {
+        eligible.push({ event, dateKey: occurrence.dateKey });
+      }
+    }
+
+    if (eligible.length === 0) return [];
+
+    const checked = await this.attendance.find({
+      where: {
+        memberId,
+        eventId: In(eligible.map(({ event }) => event.id)),
+      },
+      select: { eventId: true, occurrenceDate: true },
+    });
+    const checkedKeys = new Set(
+      checked.map((row) => `${row.eventId}:${row.occurrenceDate}`),
+    );
+
+    return eligible.map(({ event, dateKey }) => ({
+      id: event.id,
+      name: event.name,
+      startsAt: event.startsAt.toISOString(),
+      endsAt: event.endsAt.toISOString(),
+      isRepeating: event.isRepeating,
+      repeatDays: event.repeatDays ?? [],
+      alreadyCheckedIn: checkedKeys.has(`${event.id}:${dateKey}`),
+    }));
+  }
+}
+
+function toMember(match: MatchRow): AttendanceMember {
+  return {
+    id: match.memberId,
+    fullName: match.fullName,
+    identifier: match.identifier ?? '',
+  };
+}
+
+function dateKeyOf(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/** Occurrence running at `now`, using the server's local time zone. */
+function currentOccurrence(event: Event, now: Date): EventOccurrence | null {
+  const duration = event.endsAt.getTime() - event.startsAt.getTime();
+  if (duration <= 0) return null;
+
+  if (!event.isRepeating) {
+    if (now < event.startsAt || now > event.endsAt) return null;
+    return {
+      start: event.startsAt,
+      end: event.endsAt,
+      dateKey: dateKeyOf(event.startsAt),
+    };
+  }
+
+  const days = event.repeatDays ?? [];
+  if (days.length === 0) return null;
+
+  const lookback = Math.ceil(duration / 86_400_000);
+  for (let offset = 0; offset <= lookback; offset += 1) {
+    const day = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - offset,
+    );
+    const weekday = day.getDay() === 0 ? 7 : day.getDay();
+    if (!days.includes(weekday)) continue;
+
+    const start = new Date(day);
+    start.setHours(
+      event.startsAt.getHours(),
+      event.startsAt.getMinutes(),
+      event.startsAt.getSeconds(),
+      event.startsAt.getMilliseconds(),
+    );
+    if (start < event.startsAt) continue;
+
+    const end = new Date(start.getTime() + duration);
+    if (now >= start && now <= end) {
+      return { start, end, dateKey: dateKeyOf(start) };
+    }
+  }
+
+  return null;
+}
+
+function isMemberAllowed(event: Event, memberId: string): boolean {
+  return (
+    event.isOpen ||
+    (event.members ?? []).some((member) => member.id === memberId)
+  );
+}
