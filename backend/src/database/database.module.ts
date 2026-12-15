@@ -8,6 +8,7 @@ import { Events1795737603000 } from './migrations/1795737603000-events.js';
 import { Attendance1795737604000 } from './migrations/1795737604000-attendance.js';
 import { AttendanceOptionalEvent1795737605000 } from './migrations/1795737605000-attendance-optional-event.js';
 import { AttendanceOccurrence1795737606000 } from './migrations/1795737606000-attendance-occurrence.js';
+import { AttendanceDevice1795737607000 } from './migrations/1795737607000-attendance-device.js';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { AttendanceOccurrence1795737606000 } from './migrations/1795737606000-at
           Attendance1795737604000,
           AttendanceOptionalEvent1795737605000,
           AttendanceOccurrence1795737606000,
+          AttendanceDevice1795737607000,
         ],
       }),
     }),

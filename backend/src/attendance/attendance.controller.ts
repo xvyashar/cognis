@@ -7,7 +7,9 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { CurrentUser } from '../authorization/current-user.decorator.js';
 import { JwtAuthGuard } from '../authorization/jwt-auth.guard.js';
+import type { DevicePrincipal } from '../authorization/principal.js';
 import { Roles } from '../authorization/roles.decorator.js';
 import { RolesGuard } from '../authorization/roles.guard.js';
 import {
@@ -42,8 +44,9 @@ export class AttendanceController {
   @Roles('device')
   checkIn(
     @Body({ schema: checkInSchema }) body: CheckInBody,
+    @CurrentUser() user: DevicePrincipal,
   ): Promise<CheckInResult> {
-    return this.attendance.checkIn(body);
+    return this.attendance.checkIn(body, user.id);
   }
 
   @Get('attendance')

@@ -187,11 +187,14 @@ describe('AttendanceService', () => {
     );
     const service = makeService(attendance, events);
 
-    const result = await service.checkIn({
-      embedding,
-      model,
-      eventId: 'event-1',
-    });
+    const result = await service.checkIn(
+      {
+        embedding,
+        model,
+        eventId: 'event-1',
+      },
+      'device-1',
+    );
 
     expect(result.status).toBe('checked_in');
     expect(result.checkedInAt).toBe('2099-01-01T09:05:00.000Z');
@@ -209,6 +212,7 @@ describe('AttendanceService', () => {
       0.9,
       'embedding-1',
       dateKeyOf(fixedNow),
+      'device-1',
     ]);
   });
 
@@ -224,11 +228,14 @@ describe('AttendanceService', () => {
     events.findOne.mockResolvedValue(makeEvent());
     const service = makeService(attendance, events);
 
-    const result = await service.checkIn({
-      embedding,
-      model,
-      eventId: 'event-1',
-    });
+    const result = await service.checkIn(
+      {
+        embedding,
+        model,
+        eventId: 'event-1',
+      },
+      'device-1',
+    );
 
     expect(result.status).toBe('already_checked_in');
     expect(result.checkedInAt).toBe('2099-01-01T09:05:00.000Z');
@@ -238,7 +245,7 @@ describe('AttendanceService', () => {
     const service = makeService();
 
     await expect(
-      service.checkIn({ embedding, model, eventId: 'event-1' }),
+      service.checkIn({ embedding, model, eventId: 'event-1' }, 'device-1'),
     ).rejects.toBeInstanceOf(UnprocessableEntityException);
   });
 
@@ -252,7 +259,7 @@ describe('AttendanceService', () => {
     const events = makeEventsRepository();
     const service = makeService(attendance, events);
 
-    const result = await service.checkIn({ embedding, model });
+    const result = await service.checkIn({ embedding, model }, 'device-1');
 
     expect(result.status).toBe('checked_in');
     expect(result.event).toBeNull();
@@ -261,7 +268,7 @@ describe('AttendanceService', () => {
 
     const [sql, params] = attendance.query.mock.calls[1] ?? [];
     expect(String(sql)).toContain('VALUES (NULL');
-    expect(params).toEqual(['member-1', 0.9, 'embedding-1']);
+    expect(params).toEqual(['member-1', 0.9, 'embedding-1', 'device-1']);
   });
 
   it('rejects a confirm for a missing event', async () => {
@@ -270,7 +277,7 @@ describe('AttendanceService', () => {
     const service = makeService(attendance);
 
     await expect(
-      service.checkIn({ embedding, model, eventId: 'missing' }),
+      service.checkIn({ embedding, model, eventId: 'missing' }, 'device-1'),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
@@ -287,7 +294,7 @@ describe('AttendanceService', () => {
     const service = makeService(attendance, events);
 
     await expect(
-      service.checkIn({ embedding, model, eventId: 'event-1' }),
+      service.checkIn({ embedding, model, eventId: 'event-1' }, 'device-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -301,7 +308,7 @@ describe('AttendanceService', () => {
     const service = makeService(attendance, events);
 
     await expect(
-      service.checkIn({ embedding, model, eventId: 'event-1' }),
+      service.checkIn({ embedding, model, eventId: 'event-1' }, 'device-1'),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -388,7 +395,7 @@ describe('AttendanceService', () => {
     const service = makeService(attendance, events);
 
     await expect(
-      service.checkIn({ embedding, model, eventId: 'event-1' }),
+      service.checkIn({ embedding, model, eventId: 'event-1' }, 'device-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -399,6 +406,8 @@ describe('AttendanceService', () => {
         id: 'attendance-1',
         eventId: 'event-1',
         eventName: 'Annual General Meeting',
+        deviceId: 'device-1',
+        deviceName: 'Front Desk',
         memberId: 'member-1',
         memberName: 'Amara Okafor',
         memberIdentifier: null,
@@ -417,6 +426,8 @@ describe('AttendanceService', () => {
         id: 'attendance-1',
         eventId: 'event-1',
         eventName: 'Annual General Meeting',
+        deviceId: 'device-1',
+        deviceName: 'Front Desk',
         memberId: 'member-1',
         memberName: 'Amara Okafor',
         memberIdentifier: '',
@@ -435,6 +446,8 @@ describe('AttendanceService', () => {
         id: 'attendance-2',
         eventId: null,
         eventName: null,
+        deviceId: null,
+        deviceName: null,
         memberId: 'member-1',
         memberName: 'Amara Okafor',
         memberIdentifier: 'EMP-001',
@@ -450,6 +463,8 @@ describe('AttendanceService', () => {
 
     expect(logs[0]?.eventId).toBeNull();
     expect(logs[0]?.eventName).toBe('Not Attached');
+    expect(logs[0]?.deviceId).toBeNull();
+    expect(logs[0]?.deviceName).toBe('');
   });
 
   it('reports a missing event for the event report', async () => {

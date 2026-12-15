@@ -8,6 +8,7 @@ import {
   PrimaryGeneratedColumn,
   Unique,
 } from 'typeorm';
+import { Device } from '../devices/device.entity.js';
 import { Event } from '../events/event.entity.js';
 import { FaceEmbedding } from '../members/face-embedding.entity.js';
 import { Member } from '../members/member.entity.js';
@@ -29,6 +30,14 @@ export class Attendance {
   @ManyToOne(() => Event, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'event_id' })
   event: Event | null;
+
+  @Index('attendance_device_idx')
+  @Column({ name: 'device_id', type: 'uuid', nullable: true })
+  deviceId: string | null;
+
+  @ManyToOne(() => Device, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'device_id' })
+  device: Device | null;
 
   @Index('attendance_member_idx')
   @Column({ name: 'member_id', type: 'uuid' })

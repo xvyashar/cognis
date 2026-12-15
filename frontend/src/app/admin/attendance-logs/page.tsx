@@ -19,6 +19,8 @@ type ApiAttendance = {
   id: string;
   eventId: string | null;
   eventName: string;
+  deviceId: string | null;
+  deviceName: string;
   memberId: string;
   memberName: string;
   memberIdentifier: string;
@@ -156,12 +158,20 @@ export default function AttendanceLogsPage() {
   function exportReport() {
     if (filtered.length === 0) return;
 
-    const header = ["Member", "Identifier", "Email", "Event", "Checked in"];
+    const header = [
+      "Member",
+      "Identifier",
+      "Email",
+      "Event",
+      "Device",
+      "Checked in",
+    ];
     const rows = filtered.map((log) => [
       log.memberName,
       log.memberIdentifier,
       log.memberEmail,
       log.eventName,
+      log.deviceName,
       formatDateTime(log.checkedInAt),
     ]);
 
@@ -317,11 +327,12 @@ export default function AttendanceLogsPage() {
       ) : (
         <>
           <div className="hidden overflow-x-auto lg:block">
-            <table className="w-full min-w-[560px] text-sm">
+            <table className="w-full min-w-[680px] text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
                   <th className="pb-3 font-medium">Member</th>
                   <th className="pb-3 font-medium">Event</th>
+                  <th className="pb-3 font-medium">Device</th>
                   <th className="pb-3 font-medium">Checked in</th>
                 </tr>
               </thead>
@@ -340,6 +351,7 @@ export default function AttendanceLogsPage() {
                       )}
                     </td>
                     <td className="py-4 pr-4">{log.eventName}</td>
+                    <td className="py-4 pr-4">{log.deviceName || "—"}</td>
                     <td className="py-4 tabular-nums">
                       {formatDateTime(log.checkedInAt)}
                     </td>
@@ -362,6 +374,9 @@ export default function AttendanceLogsPage() {
                   </p>
                 )}
                 <p className="mt-1 text-xs text-muted">{log.eventName}</p>
+                <p className="mt-1 text-xs text-muted">
+                  Device: {log.deviceName || "—"}
+                </p>
                 <p className="mt-2 text-xs tabular-nums text-muted">
                   {formatDateTime(log.checkedInAt)}
                 </p>

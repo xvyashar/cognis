@@ -50,6 +50,8 @@ export type AttendanceLogView = {
   id: string;
   eventId: string | null;
   eventName: string;
+  deviceId: string | null;
+  deviceName: string;
   memberId: string;
   memberName: string;
   memberIdentifier: string;
@@ -82,6 +84,8 @@ type AttendanceLogRow = {
   id: string;
   eventId: string | null;
   eventName: string | null;
+  deviceId: string | null;
+  deviceName: string | null;
   memberId: string;
   memberName: string;
   memberIdentifier: string | null;
@@ -113,7 +117,7 @@ export class AttendanceService {
     };
   }
 
-  async checkIn(input: CheckInBody): Promise<CheckInResult> {
+  async checkIn(input: CheckInBody, deviceId: string): Promise<CheckInResult> {
     const match = await this.findMatch(input);
     if (!match) {
       throw new UnprocessableEntityException(
@@ -121,7 +125,7 @@ export class AttendanceService {
       );
     }
 
-    if (!input.eventId) return this.checkInWithoutEvent(match);
+    if (!input.eventId) return this.checkInWithoutEvent(match, deviceId);
 
     const event = await this.events.findOne({
       where: { id: input.eventId },
@@ -141,8 +145,8 @@ export class AttendanceService {
     }
 
     const inserted = (await this.attendance.query(
-      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date")
-       VALUES ($1, $2, $3, $4, 'face', $5)
+      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date", "device_id")
+       VALUES ($1, $2, $3, $4, 'face', $5, $6)
        ON CONFLICT ("event_id", "member_id", "occurrence_date") DO NOTHING
        RETURNING "id", "checked_in_at" AS "checkedInAt"`,
       [
@@ -151,6 +155,7 @@ export class AttendanceService {
         match.score,
         match.embeddingId,
         occurrence.dateKey,
+        deviceId,
       ],
     )) as InsertRow[];
 
@@ -186,12 +191,15 @@ export class AttendanceService {
     };
   }
 
-  private async checkInWithoutEvent(match: MatchRow): Promise<CheckInResult> {
+  private async checkInWithoutEvent(
+    match: MatchRow,
+    deviceId: string,
+  ): Promise<CheckInResult> {
     const inserted = (await this.attendance.query(
-      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date")
-       VALUES (NULL, $1, $2, $3, 'face', NULL)
+      `INSERT INTO "attendance" ("event_id", "member_id", "similarity_score", "matched_embedding_id", "source", "occurrence_date", "device_id")
+       VALUES (NULL, $1, $2, $3, 'face', NULL, $4)
        RETURNING "id", "checked_in_at" AS "checkedInAt"`,
-      [match.memberId, match.score, match.embeddingId],
+      [match.memberId, match.score, match.embeddingId, deviceId],
     )) as InsertRow[];
 
     const checkedInAt = inserted[0]?.checkedInAt;
@@ -227,6 +235,8 @@ export class AttendanceService {
       `SELECT a."id",
               a."event_id" AS "eventId",
               e."name" AS "eventName",
+              a."device_id" AS "deviceId",
+              d."name" AS "deviceName",
               a."member_id" AS "memberId",
               m."full_name" AS "memberName",
               m."identifier" AS "memberIdentifier",
@@ -236,6 +246,7 @@ export class AttendanceService {
               a."source"
        FROM "attendance" a
        LEFT JOIN "events" e ON e."id" = a."event_id"
+       LEFT JOIN "devices" d ON d."id" = a."device_id"
        JOIN "members" m ON m."id" = a."member_id"
        WHERE ($1::uuid IS NULL OR a."event_id" = $1::uuid)
        ORDER BY a."checked_in_at" DESC`,
@@ -246,6 +257,8 @@ export class AttendanceService {
       id: row.id,
       eventId: row.eventId,
       eventName: row.eventName ?? 'Not Attached',
+      deviceId: row.deviceId,
+      deviceName: row.deviceName ?? '',
       memberId: row.memberId,
       memberName: row.memberName,
       memberIdentifier: row.memberIdentifier ?? '',
