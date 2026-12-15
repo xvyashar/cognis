@@ -445,9 +445,9 @@ describe('AttendanceService', () => {
     ]);
     const service = makeService(attendance);
 
-    const logs = await service.listAttendance();
+    const page = await service.listAttendance();
 
-    expect(logs).toEqual([
+    expect(page.items).toEqual([
       {
         id: 'attendance-1',
         eventId: 'event-1',
@@ -485,12 +485,69 @@ describe('AttendanceService', () => {
     ]);
     const service = makeService(attendance);
 
-    const logs = await service.listAttendance();
+    const page = await service.listAttendance();
 
-    expect(logs[0]?.eventId).toBeNull();
-    expect(logs[0]?.eventName).toBe('Not Attached');
-    expect(logs[0]?.deviceId).toBeNull();
-    expect(logs[0]?.deviceName).toBe('');
+    expect(page.items[0]?.eventId).toBeNull();
+    expect(page.items[0]?.eventName).toBe('Not Attached');
+    expect(page.items[0]?.deviceId).toBeNull();
+    expect(page.items[0]?.deviceName).toBe('');
+  });
+
+  it('returns attendance logs as a cursor page with filters', async () => {
+    const attendance = makeAttendanceRepository();
+    const row = (id: string, checkedInAt: string) => ({
+      id,
+      eventId: null,
+      eventName: null,
+      deviceId: null,
+      deviceName: null,
+      memberId: 'member-1',
+      memberName: 'Amara Okafor',
+      memberIdentifier: 'EMP-001',
+      memberEmail: 'amara@example.com',
+      checkedInAt: new Date(checkedInAt),
+      similarityScore: 0.9,
+      source: 'face',
+    });
+    attendance.query.mockResolvedValue([
+      row('attendance-1', '2099-01-02T10:00:00Z'),
+      row('attendance-2', '2099-01-01T10:00:00Z'),
+    ]);
+    const service = makeService(attendance);
+
+    const page = await service.listAttendance({
+      limit: 1,
+      q: 'amara',
+      from: '2099-01-01T00:00:00.000Z',
+      to: '2099-01-02T23:59:59.999Z',
+    });
+
+    expect(page.items.map((log) => log.id)).toEqual(['attendance-1']);
+    expect(page.nextCursor).toEqual(expect.any(String));
+
+    const [sql, params] = attendance.query.mock.calls[0] ?? [];
+    expect(String(sql)).toContain('ILIKE');
+    expect(String(sql)).toContain('LIMIT');
+    expect(params).toEqual([
+      '%amara%',
+      '2099-01-01T00:00:00.000Z',
+      '2099-01-02T23:59:59.999Z',
+      2,
+    ]);
+  });
+
+  it('filters attendance logs by event tags and unattached', async () => {
+    const attendance = makeAttendanceRepository();
+    const service = makeService(attendance);
+
+    await service.listAttendance({
+      limit: 10,
+      tags: ['not-attached', '11111111-1111-4111-8111-111111111111'],
+    });
+
+    const [sql, params] = attendance.query.mock.calls[0] ?? [];
+    expect(String(sql)).toContain('a."event_id" IS NULL');
+    expect(params).toEqual(['11111111-1111-4111-8111-111111111111', 11]);
   });
 
   it('reports a missing event for the event report', async () => {

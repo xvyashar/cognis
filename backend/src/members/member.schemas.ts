@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pageQuerySchema } from '../database/pagination.js';
 
 const fullName = z.string().trim().min(1).max(200);
 
@@ -35,7 +36,12 @@ export const updateMemberSchema = z
     message: 'At least one field must be provided.',
   });
 
+export const listMembersQuerySchema = pageQuerySchema.extend({
+  q: z.string().trim().max(200).optional(),
+});
+
 export const memberIdSchema = z.uuid();
 
 export type CreateMemberBody = z.infer<typeof createMemberSchema>;
 export type UpdateMemberBody = z.infer<typeof updateMemberSchema>;
+export type ListMembersQuery = z.infer<typeof listMembersQuerySchema>;

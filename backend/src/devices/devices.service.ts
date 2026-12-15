@@ -5,6 +5,16 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Repository } from 'typeorm';
+import {
+  DEFAULT_PAGE_SIZE,
+  encodeCursor,
+  likePattern,
+  pageOf,
+  parseCursorDate,
+  parseCursorId,
+  readCursor,
+  type Paginated,
+} from '../database/pagination.js';
 import { isUniqueViolation } from '../database/query-errors.js';
 import { Device } from './device.entity.js';
 import {
@@ -15,7 +25,11 @@ import {
   hashDeviceToken,
   isDeviceTokenExpired,
 } from './device-token.js';
-import type { CreateDeviceBody, UpdateDeviceBody } from './device.schemas.js';
+import type {
+  CreateDeviceBody,
+  ListDevicesQuery,
+  UpdateDeviceBody,
+} from './device.schemas.js';
 
 export type DeviceView = {
   id: string;
@@ -41,9 +55,45 @@ export class DevicesService {
     private readonly devices: Repository<Device>,
   ) {}
 
-  async list(): Promise<DeviceView[]> {
-    const devices = await this.devices.find({ order: { createdAt: 'DESC' } });
-    return devices.map(toDeviceView);
+  async list(
+    query: ListDevicesQuery = { limit: DEFAULT_PAGE_SIZE },
+  ): Promise<Paginated<DeviceView>> {
+    const cursor = readCursor(query.cursor, ['createdAt', 'id']);
+    const builder = this.devices
+      .createQueryBuilder('d')
+      .orderBy('d.createdAt', 'DESC')
+      .addOrderBy('d.id', 'DESC')
+      .take(query.limit + 1);
+
+    if (cursor) {
+      builder.andWhere(
+        '(d.created_at < :createdAt OR (d.created_at = :createdAt AND d.id < :id))',
+        {
+          createdAt: parseCursorDate(cursor.createdAt),
+          id: parseCursorId(cursor.id),
+        },
+      );
+    }
+
+    if (query.q) {
+      builder.andWhere(
+        "(d.name ILIKE :q ESCAPE '\\' OR d.description ILIKE :q ESCAPE '\\')",
+        { q: likePattern(query.q) },
+      );
+    }
+
+    const rows = await builder.getMany();
+    const page = pageOf(rows, query.limit, (device) =>
+      encodeCursor({
+        createdAt: device.createdAt.toISOString(),
+        id: device.id,
+      }),
+    );
+
+    return {
+      items: page.items.map(toDeviceView),
+      nextCursor: page.nextCursor,
+    };
   }
 
   async findById(id: string): Promise<Device> {

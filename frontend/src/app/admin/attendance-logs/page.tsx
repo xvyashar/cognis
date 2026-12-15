@@ -2,23 +2,25 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type FormEvent,
 } from "react";
 
-import { apiRequest } from "@/lib/api";
+import {
+  apiRequest,
+  fetchAllPages,
+  type Paginated,
+} from "@/lib/api";
 import { readSession } from "@/lib/auth/session";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { DateTimePicker } from "../_components/date-time-picker";
 import { DownloadIcon, XIcon } from "../_components/icons";
+import { Pagination } from "../_components/pagination";
 import { RowActions } from "../_components/row-actions";
 import {
   formatDateTime,
   fromLocalDateTimeValue,
-  parseDateTime,
-  toDateTimeValue,
   toLocalDateTimeValue,
 } from "../_lib/datetime";
 
@@ -64,10 +66,29 @@ function messageOf(cause: unknown, fallback: string) {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
-/** Normalises a timestamp to the minute precision used by the date filters. */
-function minuteValue(value: string) {
-  const parts = parseDateTime(value);
-  return parts ? toDateTimeValue(parts) : null;
+function toEndOfMinuteIso(value: string) {
+  const iso = fromLocalDateTimeValue(value);
+  return iso ? new Date(Date.parse(iso) + 59_999).toISOString() : "";
+}
+
+function attendanceFilterParams(options: {
+  q: string;
+  tags: string[];
+  from: string;
+  to: string;
+}) {
+  const params = new URLSearchParams();
+  if (options.q) params.set("q", options.q);
+  if (options.tags.length > 0) params.set("tags", options.tags.join(","));
+  if (options.from) {
+    const fromIso = fromLocalDateTimeValue(options.from);
+    if (fromIso) params.set("from", fromIso);
+  }
+  if (options.to) {
+    const toIso = toEndOfMinuteIso(options.to);
+    if (toIso) params.set("to", toIso);
+  }
+  return params;
 }
 
 /**
@@ -89,9 +110,14 @@ export default function AttendanceLogsPage() {
   const [actionError, setActionError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const cursor = cursors[cursors.length - 1] ?? null;
   const [editing, setEditing] = useState<AttendanceLog | null>(null);
   const [pendingDelete, setPendingDelete] = useState<AttendanceLog | null>(
     null,
@@ -104,28 +130,72 @@ export default function AttendanceLogsPage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
+    const timeout = setTimeout(() => {
+      const next = query.trim();
+      if (next === debouncedQuery) return;
+      setLoading(true);
+      setDebouncedQuery(next);
+      setCursors([null]);
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [query, debouncedQuery]);
+
+  useEffect(() => {
     const token = adminToken();
     if (!token) return;
 
     let active = true;
 
     Promise.all([
-      apiRequest<ApiAttendance[]>("/attendance", { token }),
-      apiRequest<ApiEvent[]>("/events", { token }),
-      apiRequest<ApiDevice[]>("/devices", { token }),
+      fetchAllPages<ApiEvent>("/events", { token }),
+      fetchAllPages<ApiDevice>("/devices", { token }),
     ])
-      .then(([attendanceRows, eventList, deviceList]) => {
+      .then(([eventList, deviceList]) => {
         if (!active) return;
-        setLogs(
-          attendanceRows.map((row) => ({
-            ...row,
-            checkedInAt: toLocalDateTimeValue(row.checkedInAt),
-          })),
-        );
         setEvents(eventList.map((event) => ({ id: event.id, name: event.name })));
         setDevices(
           deviceList.map((device) => ({ id: device.id, name: device.name })),
         );
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setLoadError(messageOf(cause, "Could not load attendance filters."));
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    const token = adminToken();
+    if (!token) return;
+
+    let active = true;
+
+    const params = attendanceFilterParams({
+      q: debouncedQuery,
+      tags: selectedTags,
+      from,
+      to,
+    });
+    if (cursor) params.set("cursor", cursor);
+    const queryString = params.toString();
+
+    apiRequest<Paginated<ApiAttendance>>(
+      `/attendance${queryString ? `?${queryString}` : ""}`,
+      { token },
+    )
+      .then((page) => {
+        if (!active) return;
+        setLogs(
+          page.items.map((row) => ({
+            ...row,
+            checkedInAt: toLocalDateTimeValue(row.checkedInAt),
+          })),
+        );
+        setNextCursor(page.nextCursor);
         setLoadError("");
       })
       .catch((cause: unknown) => {
@@ -140,40 +210,14 @@ export default function AttendanceLogsPage() {
     return () => {
       active = false;
     };
-  }, [reloadKey]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-
-    return logs.filter((log) => {
-      if (
-        q &&
-        ![log.memberName, log.memberIdentifier, log.memberEmail].some(
-          (value) => value.toLowerCase().includes(q),
-        )
-      ) {
-        return false;
-      }
-
-      if (
-        selectedTags.length > 0 &&
-        !selectedTags.includes(log.eventId ?? NOT_ATTACHED)
-      ) {
-        return false;
-      }
-
-      const checkedInAt = minuteValue(log.checkedInAt);
-      if (from && (!checkedInAt || checkedInAt < from)) return false;
-      if (to && (!checkedInAt || checkedInAt > to)) return false;
-
-      return true;
-    });
-  }, [from, logs, query, selectedTags, to]);
+  }, [reloadKey, cursor, debouncedQuery, selectedTags, from, to]);
 
   const hasFilters =
     query.trim() !== "" || selectedTags.length > 0 || from !== "" || to !== "";
 
   function toggleTag(id: string) {
+    setLoading(true);
+    setCursors([null]);
     setSelectedTags((current) =>
       current.includes(id)
         ? current.filter((tag) => tag !== id)
@@ -182,6 +226,10 @@ export default function AttendanceLogsPage() {
   }
 
   function clearFilters() {
+    if (hasFilters) {
+      setLoading(true);
+      setCursors([null]);
+    }
     setQuery("");
     setSelectedTags([]);
     setFrom("");
@@ -266,40 +314,65 @@ export default function AttendanceLogsPage() {
     }
   }
 
-  function exportReport() {
-    if (filtered.length === 0) return;
+  async function exportReport() {
+    const token = adminToken();
+    if (!token || exporting) return;
 
-    const header = [
-      "Member",
-      "Identifier",
-      "Email",
-      "Event",
-      "Device",
-      "Checked in",
-    ];
-    const rows = filtered.map((log) => [
-      log.memberName,
-      log.memberIdentifier,
-      log.memberEmail,
-      log.eventName,
-      log.deviceName,
-      formatDateTime(log.checkedInAt),
-    ]);
+    setExporting(true);
+    setActionError("");
 
-    const csv = [header, ...rows]
-      .map((row) => row.map(csvCell).join(","))
-      .join("\r\n");
-    const url = URL.createObjectURL(
-      new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }),
-    );
-    const link = document.createElement("a");
+    try {
+      const params = attendanceFilterParams({
+        q: debouncedQuery,
+        tags: selectedTags,
+        from,
+        to,
+      });
+      const queryString = params.toString();
+      const rows = await fetchAllPages<ApiAttendance>(
+        `/attendance${queryString ? `?${queryString}` : ""}`,
+        { token },
+      );
+      if (rows.length === 0) return;
 
-    link.href = url;
-    link.download = `attendance-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 0);
+      const header = [
+        "Member",
+        "Identifier",
+        "Email",
+        "Event",
+        "Device",
+        "Checked in",
+      ];
+      const lines = rows.map((log) => [
+        log.memberName,
+        log.memberIdentifier,
+        log.memberEmail,
+        log.eventName,
+        log.deviceName,
+        formatDateTime(toLocalDateTimeValue(log.checkedInAt)),
+      ]);
+
+      const csv = [header, ...lines]
+        .map((row) => row.map(csvCell).join(","))
+        .join("\r\n");
+      const url = URL.createObjectURL(
+        new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" }),
+      );
+      const link = document.createElement("a");
+
+      link.href = url;
+      link.download = `attendance-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (cause) {
+      setActionError(
+        messageOf(cause, "Could not export the attendance logs."),
+      );
+    } finally {
+      setExporting(false);
+    }
   }
 
   return (
@@ -315,12 +388,12 @@ export default function AttendanceLogsPage() {
         </div>
         <button
           type="button"
-          onClick={exportReport}
-          disabled={filtered.length === 0}
+          onClick={() => void exportReport()}
+          disabled={exporting}
           className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-md bg-foreground px-3 py-2 text-sm font-medium text-background transition-opacity hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground disabled:pointer-events-none disabled:opacity-40 sm:w-auto"
         >
           <DownloadIcon />
-          Export report
+          {exporting ? "Exporting…" : "Export report"}
         </button>
       </div>
 
@@ -338,7 +411,7 @@ export default function AttendanceLogsPage() {
             />
           </label>
           <p className="text-xs text-muted">
-            {filtered.length} of {logs.length} logs
+            {logs.length} shown
           </p>
         </div>
 
@@ -374,6 +447,8 @@ export default function AttendanceLogsPage() {
               <DateTimePicker
                 value={from}
                 onChange={(value) => {
+                  setLoading(true);
+                  setCursors([null]);
                   setFrom(value);
                   if (value && to && value > to) setTo(value);
                 }}
@@ -386,6 +461,8 @@ export default function AttendanceLogsPage() {
               <DateTimePicker
                 value={to}
                 onChange={(value) => {
+                  setLoading(true);
+                  setCursors([null]);
                   setTo(value);
                   if (value && from && value < from) setFrom(value);
                 }}
@@ -433,7 +510,7 @@ export default function AttendanceLogsPage() {
         <p className="py-12 text-center text-sm text-muted">
           No check-ins yet. Checked-in members will appear here.
         </p>
-      ) : filtered.length === 0 ? (
+      ) : logs.length === 0 && hasFilters ? (
         <p className="py-12 text-center text-sm text-muted">
           No logs match the current filters.
         </p>
@@ -451,7 +528,7 @@ export default function AttendanceLogsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((log) => (
+                {logs.map((log) => (
                   <tr
                     key={log.id}
                     className="border-b border-line/60 transition-colors last:border-0 hover:bg-surface-hover/40"
@@ -483,7 +560,7 @@ export default function AttendanceLogsPage() {
           </div>
 
           <ul className="flex flex-col gap-3 lg:hidden">
-            {filtered.map((log) => (
+            {logs.map((log) => (
               <li
                 key={log.id}
                 className="rounded-lg border border-line bg-surface p-4"
@@ -514,6 +591,24 @@ export default function AttendanceLogsPage() {
             ))}
           </ul>
         </>
+      )}
+
+      {!loading && (
+        <Pagination
+          hasPrevious={cursors.length > 1}
+          hasNext={nextCursor !== null}
+          loading={loading}
+          onPrevious={() => {
+            if (cursors.length <= 1) return;
+            setLoading(true);
+            setCursors((current) => current.slice(0, -1));
+          }}
+          onNext={() => {
+            if (!nextCursor) return;
+            setLoading(true);
+            setCursors((current) => [...current, nextCursor]);
+          }}
+        />
       )}
 
       <dialog

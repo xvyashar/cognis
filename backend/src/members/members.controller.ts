@@ -7,8 +7,10 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import type { Paginated } from '../database/pagination.js';
 import { JwtAuthGuard } from '../authorization/jwt-auth.guard.js';
 import { Roles } from '../authorization/roles.decorator.js';
 import { RolesGuard } from '../authorization/roles.guard.js';
@@ -25,9 +27,11 @@ import {
 } from './face-embeddings.service.js';
 import {
   createMemberSchema,
+  listMembersQuerySchema,
   memberIdSchema,
   updateMemberSchema,
   type CreateMemberBody,
+  type ListMembersQuery,
   type UpdateMemberBody,
 } from './member.schemas.js';
 import { MembersService, type MemberView } from './members.service.js';
@@ -42,8 +46,10 @@ export class MembersController {
   ) {}
 
   @Get()
-  list(): Promise<MemberView[]> {
-    return this.members.list();
+  list(
+    @Query({ schema: listMembersQuerySchema }) query: ListMembersQuery,
+  ): Promise<Paginated<MemberView>> {
+    return this.members.list(query);
   }
 
   @Post()
@@ -73,7 +79,7 @@ export class MembersController {
   async remove(
     @Param('id', { schema: memberIdSchema }) id: string,
   ): Promise<void> {
-    await this.members.deactivate(id);
+    await this.members.delete(id);
   }
 
   @Post('embeddings/check')

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pageQuerySchema } from '../database/pagination.js';
 
 const name = z.string().trim().min(1).max(200);
 
@@ -73,7 +74,12 @@ export const updateEventSchema = z
     { message: 'Select at least one repeat day.', path: ['repeatDays'] },
   );
 
+export const listEventsQuerySchema = pageQuerySchema.extend({
+  q: z.string().trim().max(200).optional(),
+});
+
 export const eventIdSchema = z.uuid();
 
 export type CreateEventBody = z.infer<typeof createEventSchema>;
 export type UpdateEventBody = z.infer<typeof updateEventSchema>;
+export type ListEventsQuery = z.infer<typeof listEventsQuerySchema>;

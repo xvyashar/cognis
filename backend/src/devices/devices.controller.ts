@@ -7,16 +7,20 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import type { Paginated } from '../database/pagination.js';
 import { Roles } from '../authorization/roles.decorator.js';
 import { JwtAuthGuard } from '../authorization/jwt-auth.guard.js';
 import { RolesGuard } from '../authorization/roles.guard.js';
 import {
   createDeviceSchema,
   deviceIdSchema,
+  listDevicesQuerySchema,
   updateDeviceSchema,
   type CreateDeviceBody,
+  type ListDevicesQuery,
   type UpdateDeviceBody,
 } from './device.schemas.js';
 import {
@@ -32,8 +36,10 @@ export class DevicesController {
   constructor(private readonly devices: DevicesService) {}
 
   @Get()
-  list(): Promise<DeviceView[]> {
-    return this.devices.list();
+  list(
+    @Query({ schema: listDevicesQuerySchema }) query: ListDevicesQuery,
+  ): Promise<Paginated<DeviceView>> {
+    return this.devices.list(query);
   }
 
   @Post()

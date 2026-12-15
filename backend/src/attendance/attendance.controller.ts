@@ -7,8 +7,10 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import type { Paginated } from '../database/pagination.js';
 import { CurrentUser } from '../authorization/current-user.decorator.js';
 import { JwtAuthGuard } from '../authorization/jwt-auth.guard.js';
 import type { DevicePrincipal } from '../authorization/principal.js';
@@ -18,9 +20,11 @@ import {
   attendanceEventIdSchema,
   checkInSchema,
   identifySchema,
+  listAttendanceQuerySchema,
   updateAttendanceSchema,
   type CheckInBody,
   type IdentifyBody,
+  type ListAttendanceQuery,
   type UpdateAttendanceBody,
 } from './attendance.schemas.js';
 import {
@@ -55,16 +59,19 @@ export class AttendanceController {
 
   @Get('attendance')
   @Roles('admin')
-  list(): Promise<AttendanceLogView[]> {
-    return this.attendance.listAttendance();
+  list(
+    @Query({ schema: listAttendanceQuerySchema }) query: ListAttendanceQuery,
+  ): Promise<Paginated<AttendanceLogView>> {
+    return this.attendance.listAttendance(query);
   }
 
   @Get('events/:id/attendance')
   @Roles('admin')
   eventAttendance(
     @Param('id', { schema: attendanceEventIdSchema }) id: string,
-  ): Promise<AttendanceLogView[]> {
-    return this.attendance.eventAttendance(id);
+    @Query({ schema: listAttendanceQuerySchema }) query: ListAttendanceQuery,
+  ): Promise<Paginated<AttendanceLogView>> {
+    return this.attendance.eventAttendance(id, query);
   }
 
   @Patch('attendance/:id')

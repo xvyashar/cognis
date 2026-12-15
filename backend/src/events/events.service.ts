@@ -5,9 +5,23 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, type Repository } from 'typeorm';
+import {
+  DEFAULT_PAGE_SIZE,
+  encodeCursor,
+  likePattern,
+  pageOf,
+  parseCursorDate,
+  parseCursorId,
+  readCursor,
+  type Paginated,
+} from '../database/pagination.js';
 import { Member } from '../members/member.entity.js';
 import { Event } from './event.entity.js';
-import type { CreateEventBody, UpdateEventBody } from './event.schemas.js';
+import type {
+  CreateEventBody,
+  ListEventsQuery,
+  UpdateEventBody,
+} from './event.schemas.js';
 
 export type EventView = {
   id: string;
@@ -32,13 +46,53 @@ export class EventsService {
     private readonly members: Repository<Member>,
   ) {}
 
-  async list(): Promise<EventView[]> {
-    const events = await this.events.find({
-      relations: { members: true },
-      order: { startsAt: 'ASC' },
-    });
+  async list(
+    query: ListEventsQuery = { limit: DEFAULT_PAGE_SIZE },
+  ): Promise<Paginated<EventView>> {
+    const cursor = readCursor(query.cursor, ['startsAt', 'id']);
+    const builder = this.events
+      .createQueryBuilder('e')
+      .orderBy('e.startsAt', 'ASC')
+      .addOrderBy('e.id', 'ASC')
+      .take(query.limit + 1);
 
-    return events.map(toEventView);
+    if (cursor) {
+      builder.andWhere(
+        '(e.starts_at > :startsAt OR (e.starts_at = :startsAt AND e.id > :id))',
+        {
+          startsAt: parseCursorDate(cursor.startsAt),
+          id: parseCursorId(cursor.id),
+        },
+      );
+    }
+
+    if (query.q) {
+      builder.andWhere(
+        "(e.name ILIKE :q ESCAPE '\\' OR e.description ILIKE :q ESCAPE '\\')",
+        { q: likePattern(query.q) },
+      );
+    }
+
+    const rows = await builder.getMany();
+    const page = pageOf(rows, query.limit, (event) =>
+      encodeCursor({ startsAt: event.startsAt.toISOString(), id: event.id }),
+    );
+    const ids = page.items.map((event) => event.id);
+    const loaded = ids.length
+      ? await this.events.find({
+          where: { id: In(ids) },
+          relations: { members: true },
+        })
+      : [];
+    const byId = new Map(loaded.map((event) => [event.id, event]));
+
+    return {
+      items: ids
+        .map((id) => byId.get(id))
+        .filter((event): event is Event => event !== undefined)
+        .map(toEventView),
+      nextCursor: page.nextCursor,
+    };
   }
 
   async findOne(id: string): Promise<EventView> {

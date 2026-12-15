@@ -6,8 +6,22 @@ import { Event } from './event.entity.js';
 import { EventsService } from './events.service.js';
 
 function makeEventsRepository() {
+  const queryBuilder = {
+    orderBy: vi.fn(),
+    addOrderBy: vi.fn(),
+    take: vi.fn(),
+    andWhere: vi.fn(),
+    getMany: vi.fn().mockResolvedValue([]),
+  };
+  queryBuilder.orderBy.mockReturnValue(queryBuilder);
+  queryBuilder.addOrderBy.mockReturnValue(queryBuilder);
+  queryBuilder.take.mockReturnValue(queryBuilder);
+  queryBuilder.andWhere.mockReturnValue(queryBuilder);
+
   return {
+    queryBuilder,
     find: vi.fn().mockResolvedValue([]),
+    createQueryBuilder: vi.fn().mockReturnValue(queryBuilder),
     findOne: vi.fn().mockResolvedValue(null),
     create: vi.fn((input: Partial<Event>) => input),
     save: vi.fn(async (input: Partial<Event>) => ({
@@ -137,5 +151,32 @@ describe('EventsService', () => {
     await expect(service.findOne('missing')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('lists events in pages ordered by start time', async () => {
+    const events = makeEventsRepository();
+    const first = makeEvent({
+      id: 'event-1',
+      startsAt: new Date('2026-11-24T09:00:00Z'),
+      endsAt: new Date('2026-11-24T11:00:00Z'),
+    });
+    const second = makeEvent({
+      id: 'event-2',
+      startsAt: new Date('2026-11-25T09:00:00Z'),
+      endsAt: new Date('2026-11-25T11:00:00Z'),
+    });
+    events.queryBuilder.getMany.mockResolvedValue([first, second]);
+    events.find.mockResolvedValue([second, first]);
+    const service = makeService(events);
+
+    const page = await service.list({ limit: 1 });
+
+    expect(page.items.map((event) => event.id)).toEqual(['event-1']);
+    expect(page.nextCursor).toEqual(expect.any(String));
+    expect(events.queryBuilder.orderBy).toHaveBeenCalledWith(
+      'e.startsAt',
+      'ASC',
+    );
+    expect(events.queryBuilder.take).toHaveBeenCalledWith(2);
   });
 });

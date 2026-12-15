@@ -2,17 +2,17 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type FormEvent,
 } from "react";
 
-import { apiRequest } from "@/lib/api";
+import { apiRequest, type Paginated } from "@/lib/api";
 import { readSession } from "@/lib/auth/session";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, RotateIcon, XIcon } from "../_components/icons";
+import { Pagination } from "../_components/pagination";
 import { RowActions } from "../_components/row-actions";
 import {
   formatTimestamp,
@@ -57,6 +57,10 @@ export default function DevicesPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const cursor = cursors[cursors.length - 1] ?? null;
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -67,15 +71,35 @@ export default function DevicesPage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
+    const timeout = setTimeout(() => {
+      const next = query.trim();
+      if (next === debouncedQuery) return;
+      setLoading(true);
+      setDebouncedQuery(next);
+      setCursors([null]);
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [query, debouncedQuery]);
+
+  useEffect(() => {
     const token = adminToken();
     if (!token) return;
 
     let active = true;
 
-    apiRequest<Device[]>("/devices", { token })
-      .then((list) => {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    const queryString = params.toString();
+
+    apiRequest<Paginated<Device>>(
+      `/devices${queryString ? `?${queryString}` : ""}`,
+      { token },
+    )
+      .then((page) => {
         if (!active) return;
-        setDevices(list);
+        setDevices(page.items);
+        setNextCursor(page.nextCursor);
         setLoadError("");
       })
       .catch((cause: unknown) => {
@@ -90,18 +114,7 @@ export default function DevicesPage() {
     return () => {
       active = false;
     };
-  }, [reloadKey]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return devices;
-
-    return devices.filter((device) =>
-      [device.name, device.description].some((value) =>
-        value.toLowerCase().includes(q),
-      ),
-    );
-  }, [devices, query]);
+  }, [reloadKey, cursor, debouncedQuery]);
 
   async function removeDevice(id: string) {
     const token = adminToken();
@@ -273,7 +286,7 @@ export default function DevicesPage() {
           />
         </label>
         <p className="text-xs text-muted">
-          {filtered.length} of {devices.length} devices
+          {devices.length} shown
         </p>
       </div>
 
@@ -301,7 +314,7 @@ export default function DevicesPage() {
         <p className="py-12 text-center text-sm text-muted">
           No devices yet. Add your first device to get started.
         </p>
-      ) : filtered.length === 0 ? (
+      ) : devices.length === 0 && debouncedQuery ? (
         <p className="py-12 text-center text-sm text-muted">
           No devices match “{query}”.
         </p>
@@ -319,7 +332,7 @@ export default function DevicesPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((device) => (
+                {devices.map((device) => (
                   <tr
                     key={device.id}
                     className="border-b border-line/60 transition-colors last:border-0 hover:bg-surface-hover/40"
@@ -357,7 +370,7 @@ export default function DevicesPage() {
           </div>
 
           <ul className="flex flex-col gap-3 lg:hidden">
-            {filtered.map((device) => (
+            {devices.map((device) => (
               <li
                 key={device.id}
                 className="rounded-lg border border-line bg-surface p-4"
@@ -392,6 +405,24 @@ export default function DevicesPage() {
             ))}
           </ul>
         </>
+      )}
+
+      {!loading && (
+        <Pagination
+          hasPrevious={cursors.length > 1}
+          hasNext={nextCursor !== null}
+          loading={loading}
+          onPrevious={() => {
+            if (cursors.length <= 1) return;
+            setLoading(true);
+            setCursors((current) => current.slice(0, -1));
+          }}
+          onNext={() => {
+            if (!nextCursor) return;
+            setLoading(true);
+            setCursors((current) => [...current, nextCursor]);
+          }}
+        />
       )}
 
       <dialog

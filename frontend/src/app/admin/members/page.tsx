@@ -2,17 +2,17 @@
 
 import {
   useEffect,
-  useMemo,
   useRef,
   useState,
   type FormEvent,
 } from "react";
 
-import { apiRequest } from "@/lib/api";
+import { apiRequest, type Paginated } from "@/lib/api";
 import { readSession } from "@/lib/auth/session";
 import type { FaceEmbedding, FaceSummary } from "@/lib/face/types";
 import { ConfirmDialog } from "../_components/confirm-dialog";
 import { PlusIcon, XIcon } from "../_components/icons";
+import { Pagination } from "../_components/pagination";
 import { RowActions } from "../_components/row-actions";
 import { FaceEnrollmentSection } from "./_components/face-enrollment";
 import type { Member } from "../_data/members";
@@ -37,6 +37,10 @@ export default function MembersPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [actionError, setActionError] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const cursor = cursors[cursors.length - 1] ?? null;
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -48,15 +52,35 @@ export default function MembersPage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
+    const timeout = setTimeout(() => {
+      const next = query.trim();
+      if (next === debouncedQuery) return;
+      setLoading(true);
+      setDebouncedQuery(next);
+      setCursors([null]);
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [query, debouncedQuery]);
+
+  useEffect(() => {
     const token = adminToken();
     if (!token) return;
 
     let active = true;
 
-    apiRequest<Member[]>("/members", { token })
-      .then((list) => {
+    const params = new URLSearchParams();
+    if (cursor) params.set("cursor", cursor);
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    const queryString = params.toString();
+
+    apiRequest<Paginated<Member>>(
+      `/members${queryString ? `?${queryString}` : ""}`,
+      { token },
+    )
+      .then((page) => {
         if (!active) return;
-        setMembers(list);
+        setMembers(page.items);
+        setNextCursor(page.nextCursor);
         setLoadError("");
       })
       .catch((cause: unknown) => {
@@ -71,20 +95,9 @@ export default function MembersPage() {
     return () => {
       active = false;
     };
-  }, [reloadKey]);
+  }, [reloadKey, cursor, debouncedQuery]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return members;
-
-    return members.filter((member) =>
-      [member.fullName, member.identifier, member.email].some((value) =>
-        value.toLowerCase().includes(q),
-      ),
-    );
-  }, [members, query]);
-
-  async function deactivateMember(id: string) {
+  async function deleteMember(id: string) {
     const token = adminToken();
     if (!token) return;
 
@@ -92,13 +105,14 @@ export default function MembersPage() {
 
     try {
       await apiRequest<void>(`/members/${id}`, { method: "DELETE", token });
-      setMembers((current) =>
-        current.map((member) =>
-          member.id === id ? { ...member, isActive: false } : member,
-        ),
-      );
+      if (members.length === 1 && cursors.length > 1) {
+        setLoading(true);
+        setCursors((current) => current.slice(0, -1));
+      } else {
+        setMembers((current) => current.filter((member) => member.id !== id));
+      }
     } catch (cause) {
-      setActionError(messageOf(cause, "Could not deactivate the member."));
+      setActionError(messageOf(cause, "Could not delete the member."));
     }
   }
 
@@ -293,7 +307,7 @@ export default function MembersPage() {
           />
         </label>
         <p className="text-xs text-muted">
-          {filtered.length} of {members.length} members
+          {members.length} shown
         </p>
       </div>
 
@@ -321,7 +335,7 @@ export default function MembersPage() {
         <p className="py-12 text-center text-sm text-muted">
           No members yet. Add your first member to get started.
         </p>
-      ) : filtered.length === 0 ? (
+      ) : members.length === 0 && debouncedQuery ? (
         <p className="py-12 text-center text-sm text-muted">
           No members match “{query}”.
         </p>
@@ -339,7 +353,7 @@ export default function MembersPage() {
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((member) => (
+                {members.map((member) => (
                   <tr
                     key={member.id}
                     className="border-b border-line/60 transition-colors last:border-0 hover:bg-surface-hover/40"
@@ -371,7 +385,7 @@ export default function MembersPage() {
           </div>
 
           <ul className="flex flex-col gap-3 lg:hidden">
-            {filtered.map((member) => (
+            {members.map((member) => (
               <li
                 key={member.id}
                 className="rounded-lg border border-line bg-surface p-4"
@@ -406,6 +420,24 @@ export default function MembersPage() {
             ))}
           </ul>
         </>
+      )}
+
+      {!loading && (
+        <Pagination
+          hasPrevious={cursors.length > 1}
+          hasNext={nextCursor !== null}
+          loading={loading}
+          onPrevious={() => {
+            if (cursors.length <= 1) return;
+            setLoading(true);
+            setCursors((current) => current.slice(0, -1));
+          }}
+          onNext={() => {
+            if (!nextCursor) return;
+            setLoading(true);
+            setCursors((current) => [...current, nextCursor]);
+          }}
+        />
       )}
 
       <dialog
@@ -527,12 +559,12 @@ export default function MembersPage() {
 
       <ConfirmDialog
         open={pendingDelete !== null}
-        title={`Deactivate ${pendingDelete?.fullName ?? "member"}?`}
-        description="The member stays in the directory as inactive and cannot check in. Their attendance history stays intact."
-        confirmLabel="Deactivate member"
+        title={`Delete ${pendingDelete?.fullName ?? "member"}?`}
+        description="This permanently removes the member, their face data, event memberships and attendance history. This cannot be undone."
+        confirmLabel="Delete member"
         onCancel={() => setPendingDelete(null)}
         onConfirm={() => {
-          if (pendingDelete) void deactivateMember(pendingDelete.id);
+          if (pendingDelete) void deleteMember(pendingDelete.id);
           setPendingDelete(null);
         }}
       />

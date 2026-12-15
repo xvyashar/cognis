@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pageQuerySchema } from '../database/pagination.js';
 import { deviceTokenValidityLimits } from './device-token.js';
 
 const name = z.string().trim().min(1).max(100);
@@ -25,7 +26,12 @@ export const updateDeviceSchema = z
     message: 'At least one field must be provided.',
   });
 
+export const listDevicesQuerySchema = pageQuerySchema.extend({
+  q: z.string().trim().max(200).optional(),
+});
+
 export const deviceIdSchema = z.uuid();
 
 export type CreateDeviceBody = z.infer<typeof createDeviceSchema>;
 export type UpdateDeviceBody = z.infer<typeof updateDeviceSchema>;
+export type ListDevicesQuery = z.infer<typeof listDevicesQuerySchema>;

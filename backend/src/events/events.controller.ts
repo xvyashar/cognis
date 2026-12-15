@@ -7,16 +7,20 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
+import type { Paginated } from '../database/pagination.js';
 import { JwtAuthGuard } from '../authorization/jwt-auth.guard.js';
 import { Roles } from '../authorization/roles.decorator.js';
 import { RolesGuard } from '../authorization/roles.guard.js';
 import {
   createEventSchema,
   eventIdSchema,
+  listEventsQuerySchema,
   updateEventSchema,
   type CreateEventBody,
+  type ListEventsQuery,
   type UpdateEventBody,
 } from './event.schemas.js';
 import { EventsService, type EventView } from './events.service.js';
@@ -28,8 +32,10 @@ export class EventsController {
   constructor(private readonly events: EventsService) {}
 
   @Get()
-  list(): Promise<EventView[]> {
-    return this.events.list();
+  list(
+    @Query({ schema: listEventsQuerySchema }) query: ListEventsQuery,
+  ): Promise<Paginated<EventView>> {
+    return this.events.list(query);
   }
 
   @Post()

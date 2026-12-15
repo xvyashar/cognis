@@ -4,12 +4,26 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import type { Repository } from 'typeorm';
+import { In, type Repository } from 'typeorm';
+import {
+  DEFAULT_PAGE_SIZE,
+  encodeCursor,
+  likePattern,
+  pageOf,
+  parseCursorDate,
+  parseCursorId,
+  readCursor,
+  type Paginated,
+} from '../database/pagination.js';
 import { isUniqueViolation } from '../database/query-errors.js';
 import { FaceEmbedding } from './face-embedding.entity.js';
 import { toFaceSummary, type FaceSummary } from './face-embeddings.service.js';
 import { Member } from './member.entity.js';
-import type { CreateMemberBody, UpdateMemberBody } from './member.schemas.js';
+import type {
+  CreateMemberBody,
+  ListMembersQuery,
+  UpdateMemberBody,
+} from './member.schemas.js';
 
 export type MemberView = {
   id: string;
@@ -31,23 +45,62 @@ export class MembersService {
     private readonly embeddings: Repository<FaceEmbedding>,
   ) {}
 
-  async list(): Promise<MemberView[]> {
-    const members = await this.members.find({ order: { createdAt: 'DESC' } });
-    const faces = await this.embeddings.find({
-      select: {
-        memberId: true,
-        model: true,
-        quality: true,
-        createdAt: true,
-      },
-    });
+  async list(
+    query: ListMembersQuery = { limit: DEFAULT_PAGE_SIZE },
+  ): Promise<Paginated<MemberView>> {
+    const cursor = readCursor(query.cursor, ['createdAt', 'id']);
+    const builder = this.members
+      .createQueryBuilder('m')
+      .orderBy('m.createdAt', 'DESC')
+      .addOrderBy('m.id', 'DESC')
+      .take(query.limit + 1);
+
+    if (cursor) {
+      builder.andWhere(
+        '(m.created_at < :createdAt OR (m.created_at = :createdAt AND m.id < :id))',
+        {
+          createdAt: parseCursorDate(cursor.createdAt),
+          id: parseCursorId(cursor.id),
+        },
+      );
+    }
+
+    if (query.q) {
+      builder.andWhere(
+        "(m.full_name ILIKE :q ESCAPE '\\' OR m.identifier ILIKE :q ESCAPE '\\' OR m.email ILIKE :q ESCAPE '\\')",
+        { q: likePattern(query.q) },
+      );
+    }
+
+    const rows = await builder.getMany();
+    const page = pageOf(rows, query.limit, (member) =>
+      encodeCursor({
+        createdAt: member.createdAt.toISOString(),
+        id: member.id,
+      }),
+    );
+    const ids = page.items.map((member) => member.id);
+    const faces = ids.length
+      ? await this.embeddings.find({
+          where: { memberId: In(ids) },
+          select: {
+            memberId: true,
+            model: true,
+            quality: true,
+            createdAt: true,
+          },
+        })
+      : [];
     const faceByMember = new Map(
       faces.map((face) => [face.memberId, toFaceSummary(face)]),
     );
 
-    return members.map((member) =>
-      toMemberView(member, faceByMember.get(member.id) ?? null),
-    );
+    return {
+      items: page.items.map((member) =>
+        toMemberView(member, faceByMember.get(member.id) ?? null),
+      ),
+      nextCursor: page.nextCursor,
+    };
   }
 
   async findOne(id: string): Promise<MemberView> {
@@ -84,13 +137,10 @@ export class MembersService {
     return toMemberView(await this.save(member), await this.faceSummary(id));
   }
 
-  /** Soft delete: the row stays so attendance history keeps its member. */
-  async deactivate(id: string): Promise<void> {
+  /** Hard delete; database cascades remove face data, event memberships and attendance. */
+  async delete(id: string): Promise<void> {
     const member = await this.findById(id);
-    if (!member.isActive) return;
-
-    member.isActive = false;
-    await this.save(member);
+    await this.members.delete({ id: member.id });
   }
 
   private async faceSummary(id: string): Promise<FaceSummary | null> {

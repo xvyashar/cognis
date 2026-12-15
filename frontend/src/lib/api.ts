@@ -12,6 +12,11 @@ export class ApiError extends Error {
   }
 }
 
+export type Paginated<T> = {
+  items: T[];
+  nextCursor: string | null;
+};
+
 type ApiRequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
@@ -50,6 +55,28 @@ export async function apiRequest<T>(
   if (response.status === 204) return undefined as T;
 
   return (await response.json()) as T;
+}
+
+export async function fetchAllPages<T>(
+  path: string,
+  options: { token?: string | null } = {},
+): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | null = null;
+
+  do {
+    const params = new URLSearchParams({ limit: "100" });
+    if (cursor) params.set("cursor", cursor);
+    const separator = path.includes("?") ? "&" : "?";
+    const page = await apiRequest<Paginated<T>>(
+      `${path}${separator}${params.toString()}`,
+      { token: options.token ?? null },
+    );
+    items.push(...page.items);
+    cursor = page.nextCursor;
+  } while (cursor);
+
+  return items;
 }
 
 async function readErrorMessage(response: Response): Promise<string> {

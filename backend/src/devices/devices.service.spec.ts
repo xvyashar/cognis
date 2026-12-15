@@ -6,9 +6,23 @@ import { deviceTokenPreview, hashDeviceToken } from './device-token.js';
 import { DevicesService } from './devices.service.js';
 
 function makeRepository() {
+  const queryBuilder = {
+    orderBy: vi.fn(),
+    addOrderBy: vi.fn(),
+    take: vi.fn(),
+    andWhere: vi.fn(),
+    getMany: vi.fn().mockResolvedValue([]),
+  };
+  queryBuilder.orderBy.mockReturnValue(queryBuilder);
+  queryBuilder.addOrderBy.mockReturnValue(queryBuilder);
+  queryBuilder.take.mockReturnValue(queryBuilder);
+  queryBuilder.andWhere.mockReturnValue(queryBuilder);
+
   return {
+    queryBuilder,
     find: vi.fn().mockResolvedValue([]),
     findOne: vi.fn().mockResolvedValue(null),
+    createQueryBuilder: vi.fn().mockReturnValue(queryBuilder),
     create: vi.fn((input: Partial<Device>) => input),
     save: vi.fn(async (input: Partial<Device>) => ({
       ...input,
@@ -114,6 +128,34 @@ describe('DevicesService', () => {
 
     await expect(service.findById('missing')).rejects.toBeInstanceOf(
       NotFoundException,
+    );
+  });
+
+  it('lists devices in cursor pages newest first', async () => {
+    const repository = makeRepository();
+    const newer = device({
+      id: 'device-1',
+      createdAt: new Date('2026-12-10T10:00:00Z'),
+    });
+    const older = device({
+      id: 'device-2',
+      createdAt: new Date('2026-12-09T10:00:00Z'),
+    });
+    repository.queryBuilder.getMany.mockResolvedValue([newer, older]);
+    const service = makeService(repository);
+
+    const page = await service.list({ limit: 1, q: 'kiosk' });
+
+    expect(page.items.map((item) => item.id)).toEqual(['device-1']);
+    expect(page.nextCursor).toEqual(expect.any(String));
+    expect(repository.queryBuilder.orderBy).toHaveBeenCalledWith(
+      'd.createdAt',
+      'DESC',
+    );
+    expect(repository.queryBuilder.take).toHaveBeenCalledWith(2);
+    expect(repository.queryBuilder.andWhere).toHaveBeenCalledWith(
+      expect.stringContaining('ILIKE'),
+      { q: '%kiosk%' },
     );
   });
 });

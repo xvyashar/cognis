@@ -10,12 +10,24 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, type Repository } from 'typeorm';
+import {
+  DEFAULT_PAGE_SIZE,
+  encodeCursor,
+  likePattern,
+  pageOf,
+  parseCursorDate,
+  parseCursorId,
+  readCursor,
+  type Paginated,
+} from '../database/pagination.js';
 import { Device } from '../devices/device.entity.js';
 import { Event } from '../events/event.entity.js';
-import type {
-  CheckInBody,
-  IdentifyBody,
-  UpdateAttendanceBody,
+import {
+  ATTENDANCE_NOT_ATTACHED_TAG,
+  type CheckInBody,
+  type IdentifyBody,
+  type ListAttendanceQuery,
+  type UpdateAttendanceBody,
 } from './attendance.schemas.js';
 import { Attendance } from './attendance.entity.js';
 
@@ -84,6 +96,17 @@ type EventOccurrence = {
   start: Date;
   end: Date;
   dateKey: string;
+};
+
+type AttendanceFilters = {
+  eventId?: string;
+  tags?: string[];
+  q?: string;
+  from?: string;
+  to?: string;
+  attendanceId?: string;
+  cursor?: string;
+  limit?: number;
 };
 
 type AttendanceLogRow = {
@@ -226,14 +249,34 @@ export class AttendanceService {
     };
   }
 
-  async listAttendance(): Promise<AttendanceLogView[]> {
-    return this.queryAttendance(null);
+  async listAttendance(
+    query: ListAttendanceQuery = { limit: DEFAULT_PAGE_SIZE },
+  ): Promise<Paginated<AttendanceLogView>> {
+    return this.queryAttendance({
+      tags: query.tags,
+      q: query.q,
+      from: query.from,
+      to: query.to,
+      cursor: query.cursor,
+      limit: query.limit,
+    });
   }
 
-  async eventAttendance(eventId: string): Promise<AttendanceLogView[]> {
+  async eventAttendance(
+    eventId: string,
+    query: ListAttendanceQuery = { limit: DEFAULT_PAGE_SIZE },
+  ): Promise<Paginated<AttendanceLogView>> {
     const exists = await this.events.exists({ where: { id: eventId } });
     if (!exists) throw new NotFoundException('Event not found.');
-    return this.queryAttendance(eventId);
+    return this.queryAttendance({
+      eventId,
+      tags: query.tags,
+      q: query.q,
+      from: query.from,
+      to: query.to,
+      cursor: query.cursor,
+      limit: query.limit,
+    });
   }
 
   async updateAttendance(
@@ -291,8 +334,8 @@ export class AttendanceService {
       checkedInAt: nextCheckedInAt,
     });
 
-    const rows = await this.queryAttendance(null, id);
-    const row = rows[0];
+    const page = await this.queryAttendance({ attendanceId: id, limit: 1 });
+    const row = page.items[0];
     if (!row) throw new NotFoundException('Attendance log not found.');
     return row;
   }
@@ -304,9 +347,64 @@ export class AttendanceService {
   }
 
   private async queryAttendance(
-    eventId: string | null,
-    attendanceId: string | null = null,
-  ): Promise<AttendanceLogView[]> {
+    filters: AttendanceFilters = {},
+  ): Promise<Paginated<AttendanceLogView>> {
+    const params: unknown[] = [];
+    const bind = (value: unknown) => {
+      params.push(value);
+      return `$${params.length}`;
+    };
+    const conditions: string[] = [];
+
+    if (filters.eventId) {
+      conditions.push(`a."event_id" = ${bind(filters.eventId)}::uuid`);
+    }
+    if (filters.attendanceId) {
+      conditions.push(`a."id" = ${bind(filters.attendanceId)}::uuid`);
+    }
+    if (filters.tags && filters.tags.length > 0) {
+      const eventIds = filters.tags.filter(
+        (tag) => tag !== ATTENDANCE_NOT_ATTACHED_TAG,
+      );
+      const includeUnattached = filters.tags.includes(
+        ATTENDANCE_NOT_ATTACHED_TAG,
+      );
+      const parts: string[] = [];
+      if (eventIds.length > 0) {
+        parts.push(
+          `a."event_id" IN (${eventIds.map((id) => `${bind(id)}::uuid`).join(', ')})`,
+        );
+      }
+      if (includeUnattached) parts.push('a."event_id" IS NULL');
+      conditions.push(`(${parts.join(' OR ')})`);
+    }
+    if (filters.q) {
+      const pattern = bind(likePattern(filters.q));
+      conditions.push(
+        `(m."full_name" ILIKE ${pattern} ESCAPE '\\' OR m."identifier" ILIKE ${pattern} ESCAPE '\\' OR m."email" ILIKE ${pattern} ESCAPE '\\')`,
+      );
+    }
+    if (filters.from) {
+      conditions.push(
+        `a."checked_in_at" >= ${bind(filters.from)}::timestamptz`,
+      );
+    }
+    if (filters.to) {
+      conditions.push(`a."checked_in_at" <= ${bind(filters.to)}::timestamptz`);
+    }
+
+    const cursor = readCursor(filters.cursor, ['checkedInAt', 'id']);
+    if (cursor) {
+      const timeParam = bind(parseCursorDate(cursor.checkedInAt));
+      const idParam = bind(parseCursorId(cursor.id));
+      conditions.push(
+        `(a."checked_in_at" < ${timeParam}::timestamptz OR (a."checked_in_at" = ${timeParam}::timestamptz AND a."id" < ${idParam}::uuid))`,
+      );
+    }
+
+    const limit = filters.limit ?? DEFAULT_PAGE_SIZE;
+    const limitParam = bind(limit + 1);
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const rows = (await this.attendance.query(
       `SELECT a."id",
               a."event_id" AS "eventId",
@@ -324,13 +422,12 @@ export class AttendanceService {
        LEFT JOIN "events" e ON e."id" = a."event_id"
        LEFT JOIN "devices" d ON d."id" = a."device_id"
        JOIN "members" m ON m."id" = a."member_id"
-       WHERE ($1::uuid IS NULL OR a."event_id" = $1::uuid)
-         AND ($2::uuid IS NULL OR a."id" = $2::uuid)
-       ORDER BY a."checked_in_at" DESC`,
-      [eventId, attendanceId],
+       ${where}
+       ORDER BY a."checked_in_at" DESC, a."id" DESC
+       LIMIT ${limitParam}`,
+      params,
     )) as AttendanceLogRow[];
-
-    return rows.map((row) => ({
+    const views = rows.map((row) => ({
       id: row.id,
       eventId: row.eventId,
       eventName: row.eventName ?? 'Not Attached',
@@ -344,6 +441,10 @@ export class AttendanceService {
       similarityScore: row.similarityScore,
       source: row.source,
     }));
+
+    return pageOf(views, limit, (view) =>
+      encodeCursor({ checkedInAt: view.checkedInAt, id: view.id }),
+    );
   }
 
   private async findMatch(input: {
