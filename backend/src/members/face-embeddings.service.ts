@@ -50,16 +50,12 @@ export class FaceEmbeddingsService {
     await this.requireMember(memberId);
     const existing = await this.embeddings.findOne({ where: { memberId } });
 
-    const saved = await this.embeddings.save(
-      this.embeddings.create({
-        id: existing?.id,
-        memberId,
-        embedding: input.embedding,
-        model: input.model,
-        quality: input.quality,
-        source: input.source,
-      }),
-    );
+    const face = existing ?? this.embeddings.create({ memberId });
+    face.embedding = input.embedding;
+    face.model = input.model;
+    face.quality = input.quality;
+    face.source = input.source;
+    const saved = await this.embeddings.save(face);
 
     return toFaceSummary(saved);
   }
